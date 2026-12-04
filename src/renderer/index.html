@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: silo-img:; connect-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<title>Silo</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230067c0'/%3E%3Ccircle cx='32' cy='32' r='12' fill='none' stroke='white' stroke-width='5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+</head>
+<body>
+<div id="app">
+  <div id="titlebar" class="titlebar">
+    <div class="titlebar-drag"></div>
+    <div id="runNote" class="run-note" hidden aria-live="polite"></div>
+  </div>
+
+  <aside id="sidebar" class="sidebar" aria-label="任务列表" aria-hidden="true">
+    <div class="side-head">
+      <button id="btnNew" class="new-task" type="button">
+        <span>新任务</span><kbd>Ctrl N</kbd>
+      </button>
+      <button id="btnCloseSide" class="icon-btn" type="button" title="收起侧栏（Tab）" aria-label="收起侧栏">✕</button>
+    </div>
+
+    <label class="side-search">
+      <span class="sr-only">搜索任务</span>
+      <input id="sessionSearch" type="search" placeholder="搜索任务…" autocomplete="off" spellcheck="false">
+    </label>
+
+    <nav id="sessionList" class="session-list" role="listbox" aria-label="任务"></nav>
+
+    <div class="side-foot">
+      <button id="btnSettings" class="side-link" type="button">设置 <kbd>Ctrl ,</kbd></button>
+      <button id="btnTheme" class="side-link" type="button">主题 <kbd>Ctrl ⇧ L</kbd></button>
+      <button id="btnHelp" class="side-link" type="button">快捷键 <kbd>Ctrl /</kbd></button>
+    </div>
+  </aside>
+  <div id="scrim" class="scrim" hidden></div>
+
+  <main id="stage" class="stage is-empty">
+    <div class="thread-wrap">
+      <section id="hero" class="hero">
+        <h1 id="greeting">你好，我是 Silo。</h1>
+      </section>
+      <section id="thread" class="thread" aria-live="polite" aria-label="对话"></section>
+    </div>
+
+    <button id="btnToBottom" class="to-bottom" type="button" hidden title="回到最新">↓</button>
+
+    <div class="composer-dock">
+      <form id="composer" class="composer" autocomplete="off">
+        <div id="attachments" class="chips" hidden></div>
+        <textarea id="input" rows="1" placeholder="描述你的任务…" spellcheck="false" aria-label="输入"></textarea>
+        <div class="composer-bar">
+          <button id="btnAttach" class="chip-btn" type="button" title="添加图片、文件或联网检索（Ctrl U / Ctrl O）">附件</button>
+          <div class="grow"></div>
+          <button id="btnStop" class="stop-btn" type="button" hidden>停止</button>
+          <button id="btnSend" class="send-btn" type="submit">发送</button>
+        </div>
+      </form>
+    </div>
+  </main>
+</div>
+
+<div id="attachMenu" class="menu" role="menu" aria-label="附件" hidden>
+  <button class="menu-item" type="button" role="menuitem" data-act="image">
+    <span class="menu-label">图片</span><kbd>Ctrl U</kbd>
+  </button>
+  <button class="menu-item" type="button" role="menuitem" data-act="file">
+    <span class="menu-label">文件</span><kbd>Ctrl O</kbd>
+  </button>
+  <div class="menu-sep" role="separator"></div>
+  <button class="menu-item" type="button" role="menuitemcheckbox" data-act="web" aria-checked="false">
+    <span class="menu-label">联网检索</span><kbd>Ctrl ⇧ W</kbd>
+  </button>
+</div>
+
+<div id="paletteLayer" class="layer" hidden>
+  <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板">
+    <input id="paletteInput" class="palette-input" type="text" placeholder="输入命令或任务名…" autocomplete="off" spellcheck="false">
+    <div id="paletteList" class="palette-list" role="listbox" aria-label="命令"></div>
+  </div>
+</div>
+
+<div id="settingsLayer" class="layer" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="sheet-head">
+      <h2 id="settingsTitle">设置</h2>
+      <button id="btnCloseSettings" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body">
+      <p class="note">设置保存在本机配置文件，界面内只读。修改请运行 <code>configure-silo.bat</code>，改完重启生效。</p>
+
+      <section class="sec">
+        <h3>模型与接口</h3>
+        <dl class="kv">
+          <dt>API Key</dt><dd id="cfgKey">—</dd>
+          <dt>API 地址</dt><dd id="cfgBase">—</dd>
+          <dt>模型</dt><dd id="cfgModel">—</dd>
+          <dt>图片模型</dt><dd id="cfgVision">—</dd>
+          <dt>温度</dt><dd id="cfgTemp">—</dd>
+          <dt>最大输出</dt><dd id="cfgMax">—</dd>
+          <dt>配置文件</dt><dd id="cfgPath" class="path">—</dd>
+        </dl>
+        <details class="sys-prompt">
+          <summary>系统提示词</summary>
+          <pre id="cfgSystem">—</pre>
+        </details>
+      </section>
+
+      <section class="sec">
+        <h3>电脑操作</h3>
+        <p class="note">尚未接入。当前版本只能对话、看图、读附件与联网检索，不会点击、输入或修改你的电脑。</p>
+      </section>
+
+      <section class="sec">
+        <h3>数据</h3>
+        <dl class="kv">
+          <dt>数据目录</dt><dd id="cfgDataDir" class="path">—</dd>
+          <dt>联网检索</dt><dd id="cfgSearch">—</dd>
+        </dl>
+        <div class="row wrap">
+          <button id="btnOpenData" class="ghost" type="button">打开数据目录</button>
+          <button id="btnTestSearch" class="ghost" type="button">测试检索</button>
+          <button id="btnExportAll" class="ghost" type="button">导出全部</button>
+          <label class="ghost btn-like" for="importFile">导入<input id="importFile" type="file" accept="application/json,.json" hidden></label>
+          <button id="btnClearAll" class="ghost danger" type="button">清空全部任务</button>
+        </div>
+        <div id="searchTestOut" class="test-out" hidden></div>
+      </section>
+    </div>
+    <div class="sheet-foot">
+      <span class="note" id="appVersion"></span>
+      <div class="grow"></div>
+      <button id="btnCloseSettings2" class="primary" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="helpLayer" class="layer" hidden>
+  <div class="sheet narrow" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <div class="sheet-head">
+      <h2 id="helpTitle">键盘</h2>
+      <button id="btnCloseHelp" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body">
+      <div class="keys">
+        <div><kbd>Tab</kbd><span>展开侧栏；在侧栏内继续 Tab 遍历到最后会收起</span></div>
+        <div><kbd>Ctrl K</kbd><span>命令面板（所有操作）</span></div>
+        <div><kbd>Ctrl N</kbd><span>新任务</span></div>
+        <div><kbd>Ctrl ,</kbd><span>设置</span></div>
+        <div><kbd>Ctrl /</kbd><span>本页</span></div>
+        <div><kbd>Ctrl U</kbd><span>添加图片</span></div>
+        <div><kbd>Ctrl O</kbd><span>添加文件</span></div>
+        <div><kbd>Ctrl ⇧ W</kbd><span>联网检索开关</span></div>
+        <div><kbd>Ctrl ⇧ L</kbd><span>切换主题</span></div>
+        <div><kbd>Ctrl ⇧ E</kbd><span>导出当前任务</span></div>
+        <div><kbd>Ctrl ⇧ A</kbd><span>导出全部</span></div>
+        <div><kbd>Ctrl ⇧ M</kbd><span>聚焦消息操作</span></div>
+        <div><kbd>↑ ↓</kbd><span>列表 / 菜单中移动</span></div>
+        <div><kbd>Enter</kbd><span>发送 / 确认</span></div>
+        <div><kbd>Shift Enter</kbd><span>输入换行</span></div>
+        <div><kbd>Esc</kbd><span>停止生成 / 关闭浮层</span></div>
+      </div>
+      <p class="note">侧栏、菜单、消息操作用方向键移动，Esc 返回输入框；所有按钮也都可以用鼠标点击。</p>
+    </div>
+    <div class="sheet-foot">
+      <div class="grow"></div>
+      <button id="btnCloseHelp2" class="primary" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="imgViewer" class="img-viewer" hidden><img alt="图片预览"></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<input id="imageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+<input id="fileInput" type="file" multiple hidden>
+
+<script src="vendor/marked.js"></script>
+<script src="vendor/purify.js"></script>
+<script src="vendor/hljs.js"></script>
+<script src="vendor/katex/katex.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

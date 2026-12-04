@@ -1,0 +1,47 @@
+{
+  "name": "silo",
+  "productName": "Silo",
+  "version": "2.0.0",
+  "description": "Silo —— Windows 电脑操作 Agent 宿主（Electron + 原生界面，无构建步骤）",
+  "author": "Silo",
+  "private": true,
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "config": "node tools/silo-config.js",
+    "pack": "electron-builder --dir",
+    "dist": "node tools/build.js"
+  },
+  "devDependencies": {
+    "dompurify": "^3.2.7",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "highlight.js": "^11.11.1",
+    "katex": "^0.19.1",
+    "marked": "^15.0.12"
+  },
+  "build": {
+    "appId": "com.silo.app",
+    "productName": "Silo",
+    "asar": true,
+    "compression": "normal",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.ico",
+      "package.json",
+      "!src/renderer/vendor/katex/fonts/*.woff",
+      "!src/renderer/vendor/katex/fonts/*.ttf"
+    ],
+    "win": {
+      "icon": "build/icon.ico"
+    }
+  }
+}
