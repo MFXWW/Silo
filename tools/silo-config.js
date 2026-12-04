@@ -3,7 +3,7 @@
 /**
  * Silo 设置管理（终端工具）
  *
- * 应用的模型相关设置全部保存在 data/config.json，浏览器端只读。
+ * 应用的模型相关设置保存在 data/config.json；界面内可直接修改，本工具是命令行替代入口。
  * 本工具是唯一推荐的修改入口：
  *   npm run config                 交互式菜单
  *   node tools/silo-config.js show
@@ -266,7 +266,7 @@ function resetAll() {
 
 function usage() {
   console.log(`
-Silo 设置管理（浏览器内无法修改）
+Silo 设置管理（命令行入口；应用内 Ctrl+, 亦可直接修改）
 
 用法：
   ${CLI} [--data <目录>]            交互式菜单
@@ -432,4 +432,6 @@ main().catch((e) => {
   console.error('\n' + (e && e.message ? e.message : e));
   process.exit(1);
 });
+
+
 

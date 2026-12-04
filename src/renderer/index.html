@@ -92,23 +92,71 @@
       <button id="btnCloseSettings" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
     </div>
     <div class="sheet-body">
-      <p class="note">设置保存在本机配置文件，界面内只读。修改请运行 <code>configure-silo.bat</code>，改完重启生效。</p>
+      <p class="note">设置保存在本机配置文件，改完即时生效。API Key 加密保存，不会以明文写入磁盘。</p>
 
       <section class="sec">
         <h3>模型与接口</h3>
-        <dl class="kv">
-          <dt>API Key</dt><dd id="cfgKey">—</dd>
-          <dt>API 地址</dt><dd id="cfgBase">—</dd>
-          <dt>模型</dt><dd id="cfgModel">—</dd>
-          <dt>图片模型</dt><dd id="cfgVision">—</dd>
-          <dt>温度</dt><dd id="cfgTemp">—</dd>
-          <dt>最大输出</dt><dd id="cfgMax">—</dd>
-          <dt>配置文件</dt><dd id="cfgPath" class="path">—</dd>
-        </dl>
-        <details class="sys-prompt">
-          <summary>系统提示词</summary>
-          <pre id="cfgSystem">—</pre>
-        </details>
+        <div class="fields">
+          <label class="field wide">
+            <span class="field-label">API Key</span>
+            <span class="field-inline">
+              <input id="cfgKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…">
+              <button id="btnClearKey" class="ghost" type="button">清除</button>
+            </span>
+            <span class="field-hint" id="cfgKeyHint">—</span>
+          </label>
+
+          <label class="field wide">
+            <span class="field-label">API 地址</span>
+            <input id="cfgBase" type="url" spellcheck="false" placeholder="https://api.deepseek.com">
+          </label>
+
+          <label class="field">
+            <span class="field-label">模型</span>
+            <input id="cfgModel" type="text" list="modelOptions" spellcheck="false" placeholder="deepseek-flash">
+            <datalist id="modelOptions">
+              <option value="deepseek-flash"></option>
+              <option value="deepseek-reasoner"></option>
+            </datalist>
+          </label>
+
+          <label class="field">
+            <span class="field-label">温度（0–2）</span>
+            <input id="cfgTemp" type="number" min="0" max="2" step="0.1">
+          </label>
+
+          <label class="field">
+            <span class="field-label">图片模型</span>
+            <input id="cfgVisionModel" type="text" spellcheck="false" placeholder="留空跟随主模型">
+          </label>
+
+          <label class="field">
+            <span class="field-label">图片 API 地址</span>
+            <input id="cfgVisionBase" type="url" spellcheck="false" placeholder="留空跟随主地址">
+          </label>
+
+          <label class="field">
+            <span class="field-label">最大输出 tokens</span>
+            <input id="cfgMax" type="number" min="256" max="65536" step="256">
+          </label>
+
+          <label class="field">
+            <span class="field-label">联网结果数（3–10）</span>
+            <input id="cfgResults" type="number" min="3" max="10" step="1">
+          </label>
+
+          <label class="field">
+            <span class="field-label">抓取正文页数（0–5）</span>
+            <input id="cfgPages" type="number" min="0" max="5" step="1">
+          </label>
+        </div>
+
+        <label class="field wide sys-field">
+          <span class="field-label">系统提示词</span>
+          <textarea id="cfgSystem" rows="6" spellcheck="false" placeholder="留空则使用内置默认提示词"></textarea>
+        </label>
+
+        <p class="form-error" id="settingsError" hidden></p>
       </section>
 
       <section class="sec">
@@ -120,7 +168,7 @@
         <h3>数据</h3>
         <dl class="kv">
           <dt>数据目录</dt><dd id="cfgDataDir" class="path">—</dd>
-          <dt>联网检索</dt><dd id="cfgSearch">—</dd>
+          <dt>配置文件</dt><dd id="cfgPath" class="path">—</dd>
         </dl>
         <div class="row wrap">
           <button id="btnOpenData" class="ghost" type="button">打开数据目录</button>
@@ -135,7 +183,8 @@
     <div class="sheet-foot">
       <span class="note" id="appVersion"></span>
       <div class="grow"></div>
-      <button id="btnCloseSettings2" class="primary" type="button">关闭</button>
+      <button id="btnCloseSettings2" class="ghost" type="button">关闭</button>
+      <button id="btnSaveSettings" class="primary" type="button">保存 <kbd>Ctrl S</kbd></button>
     </div>
   </div>
 </div>
@@ -151,7 +200,8 @@
         <div><kbd>Tab</kbd><span>展开侧栏；在侧栏内继续 Tab 遍历到最后会收起</span></div>
         <div><kbd>Ctrl K</kbd><span>命令面板（所有操作）</span></div>
         <div><kbd>Ctrl N</kbd><span>新任务</span></div>
-        <div><kbd>Ctrl ,</kbd><span>设置</span></div>
+        <div><kbd>Ctrl ,</kbd><span>设置（应用内直接修改）</span></div>
+        <div><kbd>Ctrl S</kbd><span>保存设置</span></div>
         <div><kbd>Ctrl /</kbd><span>本页</span></div>
         <div><kbd>Ctrl U</kbd><span>添加图片</span></div>
         <div><kbd>Ctrl O</kbd><span>添加文件</span></div>

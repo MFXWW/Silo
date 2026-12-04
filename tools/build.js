@@ -35,12 +35,12 @@ function buildReadme() {
   若本目录不可写，会自动回退到 %APPDATA%\\Silo\\data。
 
 【修改设置】
-  界面内只读。双击本目录下的「configure-silo.bat」即可按菜单修改
-  模型 / 温度 / Key 等（无需另装 Node）；也可在命令行中：
+  在应用里按 Ctrl+, 打开设置即可直接修改并即时生效。
+  也可以在命令行用本目录的「configure-silo.bat」（无需另装 Node）：
     "configure-silo.bat" show
     "configure-silo.bat" set model deepseek-flash
     "configure-silo.bat" key
-  API Key 加密存储，改完重启应用生效。
+  API Key 加密存储，不会以明文写入 data\config.json。
 
 【键盘】
   Tab 侧栏 / Ctrl+K 命令面板 / Ctrl+, 设置 / Ctrl+/ 快捷键 / Esc 停止或关闭浮层。

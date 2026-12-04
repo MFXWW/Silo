@@ -4,7 +4,7 @@
  * 配置读写：data/config.json。
  * API Key 不落明文：Electron 下用 safeStorage（DPAPI）加密，纯 Node 下用 AES-256-GCM。
  * 渲染进程只拿得到脱敏配置，真实 Key 不出主进程。
- * 设置只允许通过终端工具（tools/silo-config.js）修改，界面内只读。
+ * 修改入口：应用内设置面板（IPC），或终端工具 tools/silo-config.js。
  */
 
 const fs = require('fs');
@@ -137,6 +137,55 @@ function maskKey(key) {
   return key.slice(0, 5) + '…' + key.slice(-4);
 }
 
+function assertHttpUrl(value, label) {
+  if (!value) return '';
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`${label}不是有效的地址`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`${label}必须以 http:// 或 https:// 开头`);
+  }
+  return value;
+}
+
+/**
+ * 保存界面提交的设置。只接受已知字段，URL 在这里校验，
+ * 数值由 normalize 夹到合法区间；返回保存后的脱敏配置。
+ */
+function saveConfig(patch) {
+  const p = patch && typeof patch === 'object' ? patch : {};
+  const cur = getConfig();
+  const next = { ...cur };
+
+  if (typeof p.baseUrl === 'string') next.baseUrl = p.baseUrl.trim() || DEFAULTS.baseUrl;
+  if (typeof p.model === 'string') next.model = p.model.trim() || DEFAULTS.model;
+  if (typeof p.visionModel === 'string') next.visionModel = p.visionModel.trim();
+  if (typeof p.visionBaseUrl === 'string') {
+    next.visionBaseUrl = p.visionBaseUrl.trim().replace(/\/+$/, '');
+  }
+  if (typeof p.systemPrompt === 'string') next.systemPrompt = p.systemPrompt;
+  if (p.temperature !== undefined) next.temperature = p.temperature;
+  if (p.maxTokens !== undefined) next.maxTokens = p.maxTokens;
+  if (p.searchResults !== undefined) next.searchResults = p.searchResults;
+  if (p.searchPages !== undefined) next.searchPages = p.searchPages;
+
+  assertHttpUrl(next.baseUrl, 'API 地址');
+  if (next.visionBaseUrl) assertHttpUrl(next.visionBaseUrl, '图片 API 地址');
+
+  if (p.clearApiKey === true) {
+    next.apiKey = '';
+  } else if (typeof p.apiKey === 'string' && p.apiKey.trim()) {
+    next.apiKey = p.apiKey.trim();
+  }
+
+  cache = normalize(next);
+  persistConfig(cache);
+  return publicConfig();
+}
+
 function publicConfig() {
   const c = getConfig();
   return {
@@ -163,6 +212,7 @@ module.exports = {
   normalize,
   readFileConfig,
   persistConfig,
+  saveConfig,
   publicConfig,
   maskKey,
 };

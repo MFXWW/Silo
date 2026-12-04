@@ -12,6 +12,7 @@ const invoke = (channel, payload) => ipcRenderer.invoke(channel, payload);
 contextBridge.exposeInMainWorld('silo', {
   config: {
     get: () => invoke('silo:config:get'),
+    set: (patch) => invoke('silo:config:set', patch),
   },
   sessions: {
     list: () => invoke('silo:sessions:list'),

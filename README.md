@@ -15,7 +15,8 @@ Windows 上的电脑操作 Agent 宿主。打开就是一句话和一个输入�
    双击 `install-dependencies.bat`
 
 2. **配置 API Key**
-   双击 `configure-silo.bat`，按菜单填入 DeepSeek（或任意 OpenAI 兼容服务）的 Key。Key 加密后写入 `data/config.json`。
+   启动后按 `Ctrl+,` 打开设置，填 API Key / 地址 / 模型后点「保存」（或 `Ctrl+S`）。
+   Key 加密后写入 `data/config.json`，不会以明文落盘；也可在终端运行 `configure-silo.bat`。
 
 3. **启动**
    双击 `start-silo.vbs`（不弹控制台），或运行 `npm start`。
@@ -31,7 +32,8 @@ Windows 上的电脑操作 Agent 宿主。打开就是一句话和一个输入�
 | `Tab` | 展开侧栏；在侧栏内继续 Tab 遍历到最后会自动收起 |
 | `Ctrl K` | 命令面板：所有功能的统一入口（含任务切换） |
 | `Ctrl N` | 新任务 |
-| `Ctrl ,` | 设置 |
+| `Ctrl ,` | 设置（应用内直接修改） |
+| `Ctrl S` | 保存设置 |
 | `Ctrl /` | 快捷键说明 |
 | `Ctrl U` | 添加图片 |
 | `Ctrl O` | 添加文件 |
@@ -54,7 +56,8 @@ Windows 上的电脑操作 Agent 宿主。打开就是一句话和一个输入�
 | --- | --- |
 | 对话 | 流式输出、随时停止、重新生成、编辑/删除消息、自动起标题 |
 | 任务 | 多任务列表、搜索、按时间分组、删除确认 |
-| 模型 | `deepseek-flash`（默认）/ `deepseek-reasoner` / 任意 OpenAI 兼容模型；由本地配置文件决定，界面内只读 |
+| 模型 | `deepseek-flash`（默认）/ `deepseek-reasoner` / 任意 OpenAI 兼容模型；界面内可直接修改并即时生效 |
+| 设置 | 设置面板内编辑 Key / 地址 / 模型 / 温度 / 输出上限 / 图片模型 / 检索参数 / 系统提示词，保存后立即生效 |
 | 渲染 | Markdown（表格、任务列表、引用）、KaTeX 公式、代码高亮 + 复制、DOMPurify 消毒 |
 | 输入 | Enter 发送 / Shift+Enter 换行、自动增高、图片与文本附件、粘贴截图、拖入文件 |
 | 图片理解 | 自动缩放到 1024px、最多 6 张，多模态格式发给视觉模型 |
@@ -107,7 +110,7 @@ run-start → model → phase(prepare) → status → step / step-delta
 
 ```js
 window.silo = {
-  config:   { get() },
+  config:   { get(), set(patch) },
   sessions: { list(), save(sessions) },
   images:   { upload(dataUrl), dataUrl(id) },
   agent:    { start(messages, { webSearch }), cancel(runId), approve(runId, stepId, ok), onEvent(cb) },
@@ -124,7 +127,7 @@ window.silo = {
 
 - 数据目录：开发时项目根 `data/`；打包后优先 exe 同级 `data/`，不可写时回退 `%APPDATA%\Silo\data`。
 - 文件：`sessions.json`、`images/`、`config.json`、`.keyring`、`window.json`、`app.log`。
-- 设置只读：模型、温度、系统提示词、API Key 只能在终端改（`configure-silo.bat` / `tools/silo-config.js`）。
+- 设置：应用内设置面板（`Ctrl+,`）或终端工具（`configure-silo.bat` / `tools/silo-config.js`）都能修改；保存后即时生效，无需重启。
 - API Key 不落明文：Electron 下用 `safeStorage`（Windows DPAPI），纯 Node 下用 AES-256-GCM；界面只显示掩码。
 - 渲染进程：`contextIsolation` + `sandbox`、无 `nodeIntegration`、preload 只暴露白名单方法。
 - 外链一律交给系统浏览器；模型输出经 DOMPurify 消毒。

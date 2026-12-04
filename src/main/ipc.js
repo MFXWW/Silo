@@ -8,7 +8,7 @@
 const { ipcMain, shell, nativeTheme, app } = require('electron');
 const crypto = require('crypto');
 
-const { publicConfig } = require('./config');
+const { publicConfig, saveConfig } = require('./config');
 const { DATA_DIR } = require('./config');
 const {
   readSessions,
@@ -30,6 +30,14 @@ function safeSend(sender, payload) {
 
 function register({ log, getWindow, applyTheme }) {
   ipcMain.handle('silo:config:get', () => ({ ...publicConfig(), mock: process.env.SILO_MOCK === '1' }));
+
+  ipcMain.handle('silo:config:set', (e, payload) => {
+    try {
+      return { ok: true, config: saveConfig(payload) };
+    } catch (err) {
+      return { ok: false, error: err?.message || '保存失败' };
+    }
+  });
 
   ipcMain.handle('silo:sessions:list', () => ({ sessions: readSessions() }));
 

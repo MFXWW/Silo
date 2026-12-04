@@ -35,6 +35,8 @@
     webSearch: false,
     theme: 'light',
     themeSource: 'system',
+    settingsDirty: false,
+    clearKey: false,
     cursor: -1,
     pendingEvents: new Map(),
   };
@@ -1502,16 +1504,9 @@
 
   async function openSettings() {
     await refreshConfig();
-    const c = state.config || {};
-    $('#cfgKey').textContent = c.hasApiKey ? `已加密保存（${c.keyHint}）` : '未设置';
-    $('#cfgBase').textContent = c.baseUrl || '—';
-    $('#cfgModel').textContent = c.model || MODEL_FALLBACK;
-    $('#cfgVision').textContent = c.visionModel || '（跟随主模型）';
-    $('#cfgTemp').textContent = String(c.temperature ?? 1);
-    $('#cfgMax').textContent = String(c.maxTokens ?? 8192);
-    $('#cfgPath').textContent = c.configPath || 'data/config.json';
-    $('#cfgSystem').textContent = String(c.systemPrompt || '').trim() || '（空）';
-    $('#cfgSearch').textContent = `${c.searchResults ?? 6} 条 / ${c.searchPages ?? 3} 页`;
+    fillSettingsForm();
+    state.settingsDirty = false;
+    state.clearKey = false;
 
     let info = {};
     try {
@@ -1524,12 +1519,106 @@
 
     closeAttachMenu({ restoreFocus: false });
     $('#settingsLayer').hidden = false;
-    $('#btnCloseSettings').focus();
+    $('#cfgKey').focus();
+  }
+
+  /** 把当前配置填进表单；API Key 不回显，只显示掩码提示 */
+  function fillSettingsForm() {
+    const c = state.config || {};
+    $('#cfgKey').value = '';
+    $('#cfgKey').placeholder = c.hasApiKey ? '已保存，留空则不修改' : 'sk-…';
+    $('#cfgKeyHint').textContent = c.hasApiKey
+      ? `已加密保存（${c.keyHint}）· 留空则不修改`
+      : '尚未设置 API Key';
+    $('#btnClearKey').disabled = !c.hasApiKey;
+
+    $('#cfgBase').value = c.baseUrl || '';
+    $('#cfgModel').value = c.model || MODEL_FALLBACK;
+    $('#cfgVisionModel').value = c.visionModel || '';
+    $('#cfgVisionBase').value = c.visionBaseUrl || '';
+    $('#cfgTemp').value = String(c.temperature ?? 1);
+    $('#cfgMax').value = String(c.maxTokens ?? 8192);
+    $('#cfgResults').value = String(c.searchResults ?? 6);
+    $('#cfgPages').value = String(c.searchPages ?? 3);
+    $('#cfgSystem').value = String(c.systemPrompt || '');
+    $('#cfgPath').textContent = c.configPath || 'data/config.json';
+    $('#settingsError').hidden = true;
+    $('#settingsError').textContent = '';
+  }
+
+  async function saveSettings() {
+    const btn = $('#btnSaveSettings');
+    if (btn.disabled) return;
+    const err = $('#settingsError');
+    err.hidden = true;
+
+    const patch = {
+      baseUrl: $('#cfgBase').value.trim(),
+      model: $('#cfgModel').value.trim(),
+      visionModel: $('#cfgVisionModel').value.trim(),
+      visionBaseUrl: $('#cfgVisionBase').value.trim(),
+      temperature: $('#cfgTemp').value,
+      maxTokens: $('#cfgMax').value,
+      searchResults: $('#cfgResults').value,
+      searchPages: $('#cfgPages').value,
+      systemPrompt: $('#cfgSystem').value,
+    };
+    const key = $('#cfgKey').value.trim();
+    if (key) patch.apiKey = key;
+    if (state.clearKey) patch.clearApiKey = true;
+
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const res = await silo.config.set(patch);
+      if (!res?.ok) {
+        err.hidden = false;
+        err.textContent = res?.error || '保存失败';
+        btn.focus();
+        return;
+      }
+      state.config = { ...res.config, mock: state.config?.mock };
+      state.clearKey = false;
+      state.settingsDirty = false;
+      fillSettingsForm();
+      toast('设置已保存', 'ok');
+    } catch (e) {
+      err.hidden = false;
+      err.textContent = e?.message || '保存失败';
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = '保存 <kbd>Ctrl S</kbd>';
+    }
+  }
+
+  function markSettingsDirty() {
+    state.settingsDirty = true;
+    const err = $('#settingsError');
+    if (err && !err.hidden) err.hidden = true;
+  }
+
+  function toggleClearKey() {
+    state.clearKey = !state.clearKey;
+    const btn = $('#btnClearKey');
+    const hint = $('#cfgKeyHint');
+    if (state.clearKey) {
+      btn.textContent = '取消清除';
+      hint.textContent = '保存后将删除已存储的 Key';
+    } else {
+      btn.textContent = '清除';
+      const c = state.config || {};
+      hint.textContent = c.hasApiKey ? `已加密保存（${c.keyHint}）· 留空则不修改` : '尚未设置 API Key';
+    }
+    state.settingsDirty = true;
   }
 
   function closeSettings({ restoreFocus = true } = {}) {
+    if (state.settingsDirty && !window.confirm('放弃未保存的设置修改？')) return false;
+    state.settingsDirty = false;
+    state.clearKey = false;
     $('#settingsLayer').hidden = true;
     if (restoreFocus) focusInput();
+    return true;
   }
 
   async function testSearch() {
@@ -1738,6 +1827,35 @@
     next.focus();
   }
 
+  /** 浮层内的 Tab 焦点陷阱：键盘用户不会把焦点跑到被遮住的页面上 */
+  function trapFocus(root, backward) {
+    if (!root) return;
+    const list = $$(
+      'button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])',
+      root
+    ).filter((el) => el.offsetParent !== null && !el.disabled && el.tabIndex !== -1);
+    if (!list.length) return;
+    const i = list.indexOf(document.activeElement);
+    const next = backward
+      ? i <= 0
+        ? list[list.length - 1]
+        : list[i - 1]
+      : i < 0
+      ? list[0]
+      : i + 1 >= list.length
+      ? list[0]
+      : list[i + 1];
+    next.focus();
+  }
+
+  function activeLayer() {
+    for (const id of ['#paletteLayer', '#settingsLayer', '#helpLayer']) {
+      const el = $(id);
+      if (!el.hidden) return el;
+    }
+    return null;
+  }
+
   function moveActionFocus(delta) {
     const acts = document.activeElement?.closest?.('.acts');
     if (!acts) return false;
@@ -1765,10 +1883,14 @@
     (e) => {
       const key = e.key;
 
-      // Tab：侧栏开关。
-      // 侧栏打开时在侧栏内顺序遍历，走到最后一个再按 Tab 收起；
-      // 浮层（命令面板 / 设置 / 菜单）内保留浏览器默认焦点遍历。
+      // Tab：侧栏开关；浮层内是焦点陷阱（不会跑到被遮住的页面）
       if (key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const layer = activeLayer();
+        if (layer) {
+          e.preventDefault();
+          trapFocus(layer, e.shiftKey);
+          return;
+        }
         if (overlayOpen()) return;
         e.preventDefault();
         if (!sidebarOpen()) {
@@ -1886,6 +2008,13 @@
           focusMessageActions();
           return;
         }
+      }
+
+      // 设置面板：Ctrl+S 保存（优先于其它全局快捷键）
+      if (mod && !e.altKey && !$('#settingsLayer').hidden && key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveSettings();
+        return;
       }
 
       // 侧栏内：方向键 / Enter / Delete
@@ -2111,8 +2240,20 @@
     // 设置
     $('#btnCloseSettings').addEventListener('click', () => closeSettings());
     $('#btnCloseSettings2').addEventListener('click', () => closeSettings());
+    $('#btnSaveSettings').addEventListener('click', saveSettings);
+    $('#btnClearKey').addEventListener('click', toggleClearKey);
     $('#settingsLayer').addEventListener('mousedown', (e) => {
       if (e.target.id === 'settingsLayer') closeSettings();
+    });
+    $('#settingsLayer').addEventListener('input', markSettingsDirty);
+    $('#settingsLayer').addEventListener('change', markSettingsDirty);
+    $('#settingsLayer').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      // 输入框里回车直接保存；系统提示词是 textarea，保留换行
+      if (e.target.tagName === 'INPUT') {
+        e.preventDefault();
+        saveSettings();
+      }
     });
     $('#btnOpenData').addEventListener('click', () => silo.app.openDataDir());
     $('#btnTestSearch').addEventListener('click', testSearch);
@@ -2185,7 +2326,7 @@
     focusInput();
 
     if (state.config && !state.config.hasApiKey && !state.config.mock) {
-      toast('还没有配置 API Key：运行 configure-silo.bat 后重启');
+      toast('还没有配置 API Key：按 Ctrl+, 打开设置即可填写');
     }
   }
 
