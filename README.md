@@ -191,3 +191,8 @@ tools/                     设置 CLI、菜单脚本、打包、截图
 build/icon.ico             应用图标
 docs/screenshot.png        首屏截图
 ```
+
+## 许可证
+
+[MIT](LICENSE)
+

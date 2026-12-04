@@ -4,6 +4,7 @@
   "version": "2.0.0",
   "description": "Silo —— Windows 电脑操作 Agent 宿主（Electron + 原生界面，无构建步骤）",
   "author": "Silo",
+  "license": "MIT",
   "private": true,
   "main": "src/main/main.js",
   "scripts": {
