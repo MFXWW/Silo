@@ -23,6 +23,7 @@
   const K_ACTIVE = 'silo.active.v1';
   const K_UI = 'silo.ui.v1';
   const MODEL_FALLBACK = 'deepseek-flash';
+  const DEFAULT_BASE_URL = 'https://api.deepseek.com';
 
   const state = {
     sessions: [],
@@ -35,6 +36,7 @@
     webSearch: false,
     theme: 'light',
     themeSource: 'system',
+    material: 'acrylic',
     settingsDirty: false,
     clearKey: false,
     cursor: -1,
@@ -42,10 +44,12 @@
   };
 
   /* =========================================================
-   * 主题
+   * 主题与材质
    * ========================================================= */
 
   const media = window.matchMedia('(prefers-color-scheme: dark)');
+  const MATERIALS = ['acrylic', 'glass'];
+  const MATERIAL_LABEL = { acrylic: 'Acrylic', glass: '流动玻璃' };
 
   function resolveTheme() {
     if (state.themeSource === 'system') return media.matches ? 'dark' : 'light';
@@ -60,13 +64,50 @@
     } catch {}
   }
 
-  function cycleTheme() {
-    const order = ['system', 'light', 'dark'];
-    const next = order[(order.indexOf(state.themeSource) + 1) % order.length];
-    state.themeSource = next;
+  function applyMaterial() {
+    document.documentElement.dataset.material = state.material;
+  }
+
+  function setThemeSource(source) {
+    if (!['system', 'light', 'dark'].includes(source)) return;
+    state.themeSource = source;
     applyTheme();
     persistUi();
-    toast(`主题：${next === 'system' ? '跟随系统' : next === 'light' ? '浅色' : '深色'}`);
+    syncAppearanceControls();
+  }
+
+  function setMaterial(material) {
+    state.material = MATERIALS.includes(material) ? material : 'acrylic';
+    applyMaterial();
+    persistUi();
+    syncAppearanceControls();
+    toast(`材质：${MATERIAL_LABEL[state.material]}`);
+  }
+
+  function cycleTheme() {
+    const order = ['system', 'light', 'dark'];
+    setThemeSource(order[(order.indexOf(state.themeSource) + 1) % order.length]);
+    toast(`主题：${state.themeSource === 'system' ? '跟随系统' : state.themeSource === 'light' ? '浅色' : '深色'}`);
+  }
+
+  function cycleMaterial() {
+    setMaterial(state.material === 'acrylic' ? 'glass' : 'acrylic');
+  }
+
+  /** 设置面板里的分段控件与侧栏状态保持一致 */
+  function syncAppearanceControls() {
+    const theme = $('#segTheme');
+    if (theme) {
+      $$('button', theme).forEach((b) =>
+        b.setAttribute('aria-checked', String(b.dataset.value === state.themeSource))
+      );
+    }
+    const material = $('#segMaterial');
+    if (material) {
+      $$('button', material).forEach((b) =>
+        b.setAttribute('aria-checked', String(b.dataset.value === state.material))
+      );
+    }
   }
 
   media.addEventListener('change', () => {
@@ -81,7 +122,11 @@
     try {
       localStorage.setItem(
         K_UI,
-        JSON.stringify({ themeSource: state.themeSource, webSearch: state.webSearch })
+        JSON.stringify({
+          themeSource: state.themeSource,
+          material: state.material,
+          webSearch: state.webSearch,
+        })
       );
     } catch {}
   }
@@ -92,8 +137,10 @@
       ui = JSON.parse(localStorage.getItem(K_UI) || '{}');
     } catch {}
     state.themeSource = ['system', 'light', 'dark'].includes(ui.themeSource) ? ui.themeSource : 'system';
+    state.material = MATERIALS.includes(ui.material) ? ui.material : 'acrylic';
     state.webSearch = !!ui.webSearch;
     applyTheme();
+    applyMaterial();
   }
 
   /* =========================================================
@@ -384,6 +431,15 @@
     if (restoreFocus) focusInput();
   }
 
+  function focusTaskSearch() {
+    if (!sidebarOpen()) openSidebar();
+    else {
+      const input = $('#sessionSearch');
+      input.focus();
+      input.select();
+    }
+  }
+
   function dateGroup(ts) {
     const d = new Date(ts || Date.now());
     const today = new Date();
@@ -524,16 +580,15 @@
   }
 
   function sourcesHtml(sources) {
+    // Electron 内不展示网址；来源只用标题标识，host 放在 title 提示里
     return (
       `<div class="sources-title">来源</div>` +
       sources
         .map(
           (s) =>
             `<a class="src" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(
-              s.title
-            )}"><span class="idx">${s.id}</span><span class="src-title">${esc(s.title)}</span><span class="src-host">${esc(
               s.host || hostOf(s.url)
-            )}</span></a>`
+            )}"><span class="idx">${s.id}</span><span class="src-title">${esc(s.title)}</span></a>`
         )
         .join('')
     );
@@ -569,7 +624,17 @@
           im.src = imageSrc(ref);
           im.alt = `图片 ${i + 1}`;
           im.loading = 'lazy';
-          im.addEventListener('click', () => openImageViewer(imageSrc(ref)));
+          im.tabIndex = 0;
+          im.setAttribute('role', 'button');
+          im.setAttribute('aria-label', `查看图片 ${i + 1}`);
+          const open = () => openImageViewer(imageSrc(ref));
+          im.addEventListener('click', open);
+          im.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              open();
+            }
+          });
           grid.appendChild(im);
         });
         bubble.appendChild(grid);
@@ -1101,6 +1166,45 @@
     startRun(session, asst, { webSearch: state.webSearch });
   }
 
+  function regenerateLast() {
+    const session = activeSession();
+    if (!session || state.run) return;
+    const last = [...session.messages].reverse().find((m) => m.role === 'assistant');
+    if (!last) {
+      toast('当前任务还没有可重新生成的回答');
+      return;
+    }
+    regenerate(last.id);
+  }
+
+  /** Ctrl+Shift+C：复制最后一条回答 */
+  function copyLastAnswer() {
+    const session = activeSession();
+    const last = [...(session?.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content);
+    if (!last) {
+      toast('当前任务还没有可复制的回答');
+      return;
+    }
+    copyText(last.content, null);
+  }
+
+  /** Ctrl+Shift+1…9：在系统浏览器里打开第 N 条来源 */
+  function openSource(index) {
+    const session = activeSession();
+    const last = [...(session?.messages || [])].reverse().find((m) => m.role === 'assistant' && m.sources?.length);
+    const src = last?.sources?.[index - 1];
+    if (!src) {
+      toast(`没有第 ${index} 条来源`);
+      return;
+    }
+    try {
+      window.open(src.url, '_blank', 'noopener');
+      toast(`已打开来源：${src.title || src.url}`);
+    } catch {
+      toast('无法打开来源', 'error');
+    }
+  }
+
   async function editMessage(msgId) {
     const session = activeSession();
     if (!session || state.run) return;
@@ -1284,10 +1388,14 @@
     updateSendState();
   }
 
+  let viewerReturnFocus = null;
+
   function openImageViewer(src) {
     const v = $('#imgViewer');
+    viewerReturnFocus = document.activeElement;
     v.querySelector('img').src = src;
     v.hidden = false;
+    v.focus();
   }
 
   function closeImageViewer() {
@@ -1295,6 +1403,9 @@
     if (!v || v.hidden) return;
     v.hidden = true;
     v.querySelector('img').removeAttribute('src');
+    const back = viewerReturnFocus;
+    viewerReturnFocus = null;
+    if (back && back.isConnected) back.focus();
   }
 
   /* =========================================================
@@ -1374,6 +1485,7 @@
   function commands() {
     const list = [
       { id: 'new', label: '新任务', hint: 'Ctrl N', run: () => createSession() },
+      { id: 'search', label: '搜索任务', hint: 'Ctrl ⇧ F', run: () => focusTaskSearch() },
       { id: 'settings', label: '设置', hint: 'Ctrl ,', run: () => openSettings() },
       { id: 'help', label: '键盘快捷键', hint: 'Ctrl /', run: () => openHelp() },
       {
@@ -1383,19 +1495,33 @@
         run: () => cycleTheme(),
       },
       {
+        id: 'material',
+        label: `切换材质（当前 ${MATERIAL_LABEL[state.material]}）`,
+        hint: 'Ctrl ⇧ G',
+        run: () => cycleMaterial(),
+      },
+      {
         id: 'web',
         label: state.webSearch ? '关闭联网检索' : '开启联网检索',
         hint: 'Ctrl ⇧ W',
         run: () => toggleWeb(),
       },
+      {
+        id: 'attach',
+        label: '打开附件菜单',
+        hint: 'Alt A',
+        run: () => openAttachMenu(),
+      },
+      { id: 'regen', label: '重新生成上一条回答', hint: 'Ctrl ⇧ R', run: () => regenerateLast() },
+      { id: 'copy', label: '复制上一条回答', hint: 'Ctrl ⇧ C', run: () => copyLastAnswer() },
       { id: 'export', label: '导出当前任务（Markdown）', hint: 'Ctrl ⇧ E', run: () => exportCurrent() },
       { id: 'export-all', label: '导出全部任务（JSON）', hint: 'Ctrl ⇧ A', run: () => exportAll() },
-      { id: 'import', label: '导入任务备份', hint: '', run: () => $('#importFile').click() },
-      { id: 'data-dir', label: '打开数据目录', hint: '', run: () => silo.app.openDataDir() },
+      { id: 'import', label: '导入任务备份', hint: 'Ctrl ⇧ I', run: () => $('#importFile').click() },
+      { id: 'data-dir', label: '打开数据目录', hint: 'Ctrl ⇧ D', run: () => silo.app.openDataDir() },
       {
         id: 'clear',
         label: '清空全部任务',
-        hint: '',
+        hint: 'Ctrl ⇧ ⌫',
         run: () => {
           if (window.confirm('清空全部任务？此操作不可撤销。')) clearAll();
         },
@@ -1532,7 +1658,11 @@
       : '尚未设置 API Key';
     $('#btnClearKey').disabled = !c.hasApiKey;
 
-    $('#cfgBase').value = c.baseUrl || '';
+    const custom = !!c.baseUrl && c.baseUrl.replace(/\/+$/, '') !== DEFAULT_BASE_URL;
+    $('#cfgProvider').value = custom ? 'custom' : 'deepseek';
+    $('#baseField').hidden = !custom;
+    $('#cfgBase').value = custom ? c.baseUrl || '' : DEFAULT_BASE_URL;
+
     $('#cfgModel').value = c.model || MODEL_FALLBACK;
     $('#cfgVisionModel').value = c.visionModel || '';
     $('#cfgVisionBase').value = c.visionBaseUrl || '';
@@ -1541,9 +1671,9 @@
     $('#cfgResults').value = String(c.searchResults ?? 6);
     $('#cfgPages').value = String(c.searchPages ?? 3);
     $('#cfgSystem').value = String(c.systemPrompt || '');
-    $('#cfgPath').textContent = c.configPath || 'data/config.json';
     $('#settingsError').hidden = true;
     $('#settingsError').textContent = '';
+    syncAppearanceControls();
   }
 
   async function saveSettings() {
@@ -1552,8 +1682,9 @@
     const err = $('#settingsError');
     err.hidden = true;
 
+    const custom = $('#cfgProvider').value === 'custom';
     const patch = {
-      baseUrl: $('#cfgBase').value.trim(),
+      baseUrl: custom ? $('#cfgBase').value.trim() : DEFAULT_BASE_URL,
       model: $('#cfgModel').value.trim(),
       visionModel: $('#cfgVisionModel').value.trim(),
       visionBaseUrl: $('#cfgVisionBase').value.trim(),
@@ -1789,15 +1920,17 @@
     );
   }
 
-  /** 消息操作：Ctrl+Shift+M 进入，方向键在消息/按钮间移动，Esc 回输入框 */
+  /** 消息操作：Ctrl+Shift+M 进入最近一条消息的操作按钮，方向键移动，Esc 回输入框 */
   function focusMessageActions() {
-    const buttons = $$('#thread .msg .acts button');
+    const groups = $$('#thread .msg .acts').filter((el) => el.offsetParent !== null);
+    const acts = groups[groups.length - 1];
+    const buttons = acts ? $$('button', acts).filter((b) => b.offsetParent !== null) : [];
     if (!buttons.length) {
       toast('当前没有可操作的消息');
       return;
     }
-    const visible = buttons.filter((b) => b.offsetParent !== null);
-    (visible[visible.length - 1] || buttons[buttons.length - 1]).focus();
+    // 落在第一个按钮（复制），避免误触删除
+    buttons[0].focus();
   }
 
   /** 侧栏内可聚焦元素：Tab 依次遍历，走到最后一个再按 Tab 收起侧栏 */
@@ -1910,7 +2043,6 @@
         if (!$('#imgViewer').hidden) {
           e.preventDefault();
           closeImageViewer();
-          focusInput();
           return;
         }
         if (!$('#paletteLayer').hidden) {
@@ -1993,6 +2125,41 @@
           cycleTheme();
           return;
         }
+        if (k === 'g' && e.shiftKey) {
+          e.preventDefault();
+          cycleMaterial();
+          return;
+        }
+        if (k === 'f' && e.shiftKey) {
+          e.preventDefault();
+          focusTaskSearch();
+          return;
+        }
+        if (k === 'r' && e.shiftKey) {
+          e.preventDefault();
+          regenerateLast();
+          return;
+        }
+        if (k === 'i' && e.shiftKey) {
+          e.preventDefault();
+          $('#importFile').click();
+          return;
+        }
+        if (k === 'd' && e.shiftKey) {
+          e.preventDefault();
+          silo.app.openDataDir();
+          return;
+        }
+        if (k === 'c' && e.shiftKey) {
+          e.preventDefault();
+          copyLastAnswer();
+          return;
+        }
+        if ((k === 'backspace' || key === 'Backspace') && e.shiftKey) {
+          e.preventDefault();
+          if (window.confirm('清空全部任务？此操作不可撤销。')) clearAll();
+          return;
+        }
         if (k === 'e' && e.shiftKey) {
           e.preventDefault();
           exportCurrent();
@@ -2014,6 +2181,21 @@
       if (mod && !e.altKey && !$('#settingsLayer').hidden && key.toLowerCase() === 's') {
         e.preventDefault();
         saveSettings();
+        return;
+      }
+
+      // Alt+A：附件菜单（不依赖 Ctrl，输入框里也能直接按）
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && key.toLowerCase() === 'a') {
+        e.preventDefault();
+        if (!$('#attachMenu').hidden) closeAttachMenu();
+        else openAttachMenu();
+        return;
+      }
+
+      // Ctrl+Shift+1…9：打开第 N 条来源
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && /^[1-9]$/.test(key)) {
+        e.preventDefault();
+        openSource(Number(key));
         return;
       }
 
@@ -2106,7 +2288,42 @@
 
     $('#btnSettings').addEventListener('click', () => openSettings());
     $('#btnTheme').addEventListener('click', () => cycleTheme());
+    $('#btnMaterial').addEventListener('click', () => cycleMaterial());
     $('#btnHelp').addEventListener('click', () => openHelp());
+
+    // 设置里的主题 / 材质分段控件
+    ['#segTheme', '#segMaterial'].forEach((sel) => {
+      const seg = $(sel);
+      if (!seg) return;
+      seg.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-value]');
+        if (!btn) return;
+        if (sel === '#segTheme') setThemeSource(btn.dataset.value);
+        else setMaterial(btn.dataset.value);
+      });
+      // 方向键在分段内移动并直接生效
+      seg.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        const items = $$('button[data-value]', seg);
+        const i = items.indexOf(document.activeElement);
+        if (i < 0) return;
+        e.preventDefault();
+        const next = items[(i + (e.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length];
+        next.focus();
+        next.click();
+      });
+    });
+
+    $('#cfgProvider').addEventListener('change', (e) => {
+      const custom = e.target.value === 'custom';
+      $('#baseField').hidden = !custom;
+      if (custom) {
+        $('#cfgBase').focus();
+      } else {
+        $('#cfgBase').value = DEFAULT_BASE_URL;
+      }
+      markSettingsDirty();
+    });
 
     $('#btnAttach').addEventListener('click', () => {
       if (!$('#attachMenu').hidden) closeAttachMenu();
@@ -2211,10 +2428,7 @@
       })
     );
 
-    $('#imgViewer').addEventListener('click', () => {
-      closeImageViewer();
-      focusInput();
-    });
+    $('#imgViewer').addEventListener('click', () => closeImageViewer());
 
     // 命令面板
     $('#paletteInput').addEventListener('input', (e) => {
