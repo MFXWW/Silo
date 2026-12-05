@@ -1,0 +1,11 @@
+{
+  "_comment": "单价表，单位：美元 / 百万 token。请按当前官方价目核对后使用，价格变动不会自动同步。contextWindow 用于百分比阈值换算。",
+  "currency": "USD",
+  "per": 1000000,
+  "contextWindow": 128000,
+  "default": { "input": 0.27, "cachedInput": 0.07, "output": 1.1 },
+  "models": {
+    "deepseek-flash": { "input": 0.27, "cachedInput": 0.07, "output": 1.1, "contextWindow": 128000 },
+    "deepseek-reasoner": { "input": 0.55, "cachedInput": 0.14, "output": 2.19, "contextWindow": 128000 }
+  }
+}

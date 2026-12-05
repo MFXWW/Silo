@@ -1,21 +1,25 @@
 ' Silo launcher - double click to start (no console window)
 Option Explicit
 
-Dim fso, sh, dir, exe, args
+Dim fso, sh, dir, exe
 
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 
 dir = fso.GetParentFolderName(WScript.ScriptFullName)
-exe = dir & "\node_modules\electron\dist\electron.exe"
+
+' 便携版：exe 与本脚本同级；开发版：src-tauri\target\release
+exe = dir & "\Silo.exe"
+If Not fso.FileExists(exe) Then exe = dir & "\silo.exe"
+If Not fso.FileExists(exe) Then exe = dir & "\src-tauri\target\release\silo.exe"
 
 If Not fso.FileExists(exe) Then
-  MsgBox "Electron runtime not found." & vbCrLf & vbCrLf & _
-         "Please run install-dependencies.bat first.", _
+  MsgBox "Silo.exe not found." & vbCrLf & vbCrLf & _
+         "Build it first:  build.bat" & vbCrLf & _
+         "or run:  npm run dev", _
          48, "Silo"
   WScript.Quit 1
 End If
 
 sh.CurrentDirectory = dir
-args = """" & exe & """ """ & dir & """"
-sh.Run args, 0, False
+sh.Run """" & exe & """", 0, False

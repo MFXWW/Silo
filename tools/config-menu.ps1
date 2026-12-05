@@ -5,15 +5,14 @@ param(
 $Rest = @($args)
 if (-not $AppDir) { $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 
-# 打包版配置工具前端：PowerShell 负责交互（Electron 的 run-as-node 读不到控制台 stdin），
-# 实际读写/加密仍交给 tools\silo-config.js（复用包内 Electron 的 Node 运行）。
+# 打包版配置工具前端：PowerShell 负责交互（读隐藏输入），
+# 实际读写/加密交给 Silo.exe --config（Rust 内置 CLI，无需 Node）。
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
 $AppDir = (Resolve-Path -LiteralPath $AppDir).Path.TrimEnd('\')
 $Exe = Join-Path $AppDir 'Silo.exe'
-$Tool = Join-Path $AppDir 'tools\silo-config.js'
 $DataDir = Join-Path $AppDir 'data'
 
 # 与程序一致：本目录可写就用本目录，否则用 %APPDATA%\Silo\data
@@ -28,7 +27,6 @@ try {
 if (-not $writable) { $DataDir = Join-Path $env:APPDATA 'Silo\data' }
 
 $ConfigPath = Join-Path $DataDir 'config.json'
-$env:ELECTRON_RUN_AS_NODE = '1'
 $script:LastExit = 0
 
 function Convert-SecureToPlain {
@@ -41,7 +39,7 @@ function Convert-SecureToPlain {
 function Invoke-ConfigTool {
   param([string[]]$ToolArgs)
   $quoted = @()
-  $quoted += '"' + $Tool + '"'
+  $quoted += '--config'
   $quoted += '--data'
   $quoted += '"' + $DataDir + '"'
   foreach ($a in $ToolArgs) { $quoted += '"' + ([string]$a).Replace('"', '\"') + '"' }

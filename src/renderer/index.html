@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: silo-img:; connect-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http://silo-img.localhost; connect-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="color-scheme" content="light dark">
 <title>Silo</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230067c0'/%3E%3Ccircle cx='32' cy='32' r='12' fill='none' stroke='white' stroke-width='5'/%3E%3C/svg%3E">
@@ -14,8 +14,13 @@
 <div class="flow" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i><i class="b4"></i></div>
 <div id="app">
   <div id="titlebar" class="titlebar">
-    <div class="titlebar-drag"></div>
+    <div class="titlebar-drag" data-tauri-drag-region></div>
     <div id="runNote" class="run-note" hidden aria-live="polite"></div>
+    <div class="win-controls" id="winControls">
+      <button class="win-btn" id="winMin" type="button" title="最小化" aria-label="最小化">&#xE921;</button>
+      <button class="win-btn" id="winMax" type="button" title="最大化" aria-label="最大化">&#xE922;</button>
+      <button class="win-btn win-btn-close" id="winClose" type="button" title="关闭" aria-label="关闭">&#xE8BB;</button>
+    </div>
   </div>
 
   <aside id="sidebar" class="sidebar" aria-label="任务列表" aria-hidden="true">
@@ -35,14 +40,52 @@
 
     <div class="side-foot">
       <button id="btnSettings" class="side-link" type="button">设置 <kbd>Ctrl ,</kbd></button>
-      <button id="btnTheme" class="side-link" type="button">主题 <kbd>Ctrl ⇧ L</kbd></button>
-      <button id="btnMaterial" class="side-link" type="button">材质 <kbd>Ctrl ⇧ G</kbd></button>
+      <button id="btnTheme" class="side-link" type="button">主题 <kbd>Ctrl K L</kbd></button>
+      <button id="btnMaterial" class="side-link" type="button">材质 <kbd>Ctrl K G</kbd></button>
       <button id="btnHelp" class="side-link" type="button">快捷键 <kbd>Ctrl /</kbd></button>
     </div>
   </aside>
   <div id="scrim" class="scrim" hidden></div>
 
   <main id="stage" class="stage is-empty">
+    <section id="progress" class="progress" aria-label="进度" hidden>
+      <div class="progress-head">
+        <button id="btnProgressToggle" class="progress-toggle" type="button" aria-expanded="false" aria-controls="progressBody">
+          <span id="progressSummary" class="progress-summary">进度</span>
+          <span class="chev" aria-hidden="true">▸</span>
+        </button>
+        <span class="progress-hint"><kbd>Ctrl K</kbd> <kbd>P</kbd></span>
+      </div>
+      <div id="progressBody" class="progress-body" hidden>
+        <div class="progress-sec">
+          <div class="progress-title">
+            <span>计划</span>
+            <button id="btnTodoAdd" class="mini" type="button">新增 <kbd>A</kbd></button>
+          </div>
+          <ul id="todoList" class="todo-list" role="listbox" aria-label="TODO"></ul>
+          <form id="todoForm" class="todo-form" hidden autocomplete="off">
+            <input id="todoInput" type="text" placeholder="下一步要做什么…" spellcheck="false" aria-label="新增 TODO">
+            <span class="todo-form-hint">Enter 添加 · Esc 取消</span>
+          </form>
+        </div>
+        <div class="progress-sec">
+          <div class="progress-title"><span>状态文档</span></div>
+          <dl class="doc">
+            <dt>原始任务</dt>
+            <dd id="docOriginal" class="doc-text"></dd>
+            <dt>完成标准</dt>
+            <dd><textarea id="docCriteria" class="doc-input" rows="2" spellcheck="false" placeholder="达到什么条件算做完"></textarea></dd>
+            <dt>当前状态</dt>
+            <dd><textarea id="docStatus" class="doc-input" rows="2" spellcheck="false" placeholder="正在做什么 / 下一步 / 阻塞项"></textarea></dd>
+            <dt>证据</dt>
+            <dd id="docEvidence" class="doc-text evidence"></dd>
+            <dt>未验证的猜想</dt>
+            <dd><textarea id="docHypotheses" class="doc-input" rows="2" spellcheck="false" placeholder="尚未验证的判断"></textarea></dd>
+          </dl>
+        </div>
+      </div>
+    </section>
+
     <div class="thread-wrap">
       <section id="hero" class="hero">
         <h1 id="greeting">你好，我是 Silo。</h1>
@@ -81,9 +124,11 @@
 </div>
 
 <div id="paletteLayer" class="layer" hidden>
-  <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板">
-    <input id="paletteInput" class="palette-input" type="text" placeholder="输入命令或任务名…" autocomplete="off" spellcheck="false">
+  <div class="palette" role="dialog" aria-modal="true" aria-label="Ctrl+K 菜单">
+    <input id="paletteInput" class="palette-input" type="text" placeholder="搜索命令…" autocomplete="off" spellcheck="false" aria-label="搜索命令">
+    <div id="paletteTabs" class="palette-tabs" role="tablist" aria-label="命令分组" hidden></div>
     <div id="paletteList" class="palette-list" role="listbox" aria-label="命令"></div>
+    <div id="paletteFoot" class="palette-foot"></div>
   </div>
 </div>
 
@@ -213,7 +258,39 @@
 
       <section class="sec">
         <h3>电脑操作</h3>
-        <p class="note">尚未接入。当前版本只能对话、看图、读附件与联网检索，不会点击、输入或修改你的电脑。</p>
+        <div class="fields">
+          <label class="field wide">
+            <span class="field-label">工作区目录</span>
+            <input id="cfgWorkspace" type="text" spellcheck="false" placeholder="留空则用启动目录；终端工具只在这里执行">
+          </label>
+          <label class="field">
+            <span class="field-label">终端超时（秒）</span>
+            <input id="cfgTermTimeout" type="number" min="5" max="600" step="5">
+          </label>
+          <div class="field">
+            <span class="field-label">终端工具</span>
+            <div class="seg" id="segTerminal" role="radiogroup" aria-label="终端工具">
+              <button type="button" role="radio" data-value="on">启用</button>
+              <button type="button" role="radio" data-value="off">禁用</button>
+            </div>
+          </div>
+        </div>
+        <p class="note">写入类命令（终端）默认转人工审批；交互式命令会被直接拒绝，不会静默挂起。</p>
+      </section>
+
+      <section class="sec">
+        <h3>上下文</h3>
+        <div class="fields">
+          <label class="field">
+            <span class="field-label">窗口大小（tokens）</span>
+            <input id="cfgContextWindow" type="number" min="16000" max="2000000" step="1000">
+          </label>
+          <label class="field">
+            <span class="field-label">压缩阈值（%）</span>
+            <input id="cfgCompactPercent" type="number" min="5" max="95" step="1">
+          </label>
+        </div>
+        <p class="note">默认 35%：只有估算上下文真的超过窗口的 35% 才压缩。实测强制压缩会让前缀缓存失效，成本反而上升。</p>
       </section>
 
       <section class="sec">
@@ -243,38 +320,30 @@
     </div>
     <div class="sheet-body">
       <div class="keys">
-        <div><kbd>Tab</kbd><span>展开侧栏；侧栏内继续 Tab 遍历，末尾收起</span></div>
-        <div><kbd>Ctrl ⇧ F</kbd><span>搜索任务</span></div>
-        <div><kbd>Ctrl K</kbd><span>命令面板（所有操作）</span></div>
+        <div><kbd>Ctrl K</kbd><span>Ctrl+K 菜单：一次简略版，再按一次详细版，Esc 关闭</span></div>
         <div><kbd>Ctrl N</kbd><span>新任务</span></div>
         <div><kbd>Ctrl ,</kbd><span>设置</span></div>
         <div><kbd>Ctrl /</kbd><span>本页</span></div>
-        <div><kbd>Alt A</kbd><span>附件菜单</span></div>
-        <div><kbd>Alt A</kbd><span>附件菜单（图片 / 文件 / 联网）</span></div>
+        <div><kbd>Ctrl B</kbd><span>任务侧栏</span></div>
+        <div><kbd>Shift Tab</kbd><span>同在空白处时展开/收起侧栏</span></div>
         <div><kbd>Ctrl U</kbd><span>添加图片</span></div>
         <div><kbd>Ctrl O</kbd><span>添加文件</span></div>
-        <div><kbd>Enter</kbd><span>发送（输入框内）</span></div>
+        <div><kbd>Alt A</kbd><span>附件菜单</span></div>
+        <div><kbd>Enter</kbd><span>发送；列表里执行当前项</span></div>
+        <div><kbd>Ctrl Enter</kbd><span>发送并要求先规划</span></div>
         <div><kbd>Shift Enter</kbd><span>输入换行</span></div>
-        <div><kbd>Esc</kbd><span>停止生成 / 关闭浮层</span></div>
-        <div><kbd>Ctrl ⇧ W</kbd><span>联网检索开关</span></div>
-        <div><kbd>Ctrl ⇧ L</kbd><span>切换主题</span></div>
-        <div><kbd>Ctrl ⇧ G</kbd><span>切换材质</span></div>
-        <div><kbd>Ctrl ⇧ E</kbd><span>导出当前任务</span></div>
-        <div><kbd>Ctrl ⇧ A</kbd><span>导出全部</span></div>
-        <div><kbd>Ctrl ⇧ I</kbd><span>导入备份</span></div>
-        <div><kbd>Ctrl ⇧ D</kbd><span>打开数据目录</span></div>
-        <div><kbd>Ctrl ⇧ R</kbd><span>重新生成上一条回答</span></div>
-        <div><kbd>Ctrl ⇧ C</kbd><span>复制上一条回答</span></div>
-        <div><kbd>Ctrl ⇧ 1–9</kbd><span>打开第 N 条来源</span></div>
-        <div><kbd>Ctrl ⇧ M</kbd><span>聚焦消息操作（方向键 + Enter 编辑/复制/删除）</span></div>
-        <div><kbd>Ctrl ⇧ ⌫</kbd><span>清空全部任务（需确认）</span></div>
-        <div><kbd>↑ ↓</kbd><span>列表 / 菜单中移动</span></div>
-        <div><kbd>← →</kbd><span>消息按钮间移动</span></div>
-        <div><kbd>Enter</kbd><span>发送 / 确认</span></div>
-        <div><kbd>Shift Enter</kbd><span>输入换行</span></div>
-        <div><kbd>Esc</kbd><span>停止生成 / 关闭浮层</span></div>
+        <div><kbd>Space</kbd><span>勾选 TODO / 开关选项</span></div>
+        <div><kbd>Backspace</kbd><span>删除当前项（可撤销）</span></div>
+        <div><kbd>↑ ↓</kbd><span>列表中移动（等价 j / k）</span></div>
+        <div><kbd>← →</kbd><span>翻页 / 切换标签 / 审批选项</span></div>
+        <div><kbd>Esc</kbd><span>打断生成 / 关闭浮层 / 回到输入框</span></div>
+        <div><kbd>/</kbd><span>菜单与侧栏内进入搜索</span></div>
+        <div><kbd>a</kbd><span>进度面板内新增 TODO</span></div>
+        <div><kbd>e</kbd><span>进度面板内编辑当前项</span></div>
+        <div><kbd>g G</kbd><span>列表中跳到首 / 尾</span></div>
+        <div><kbd>x</kbd><span>侧栏内删除当前任务</span></div>
       </div>
-      <p class="note">侧栏、菜单、消息操作用方向键移动，Esc 返回输入框；所有按钮也都可以用鼠标点击。</p>
+      <p class="note">Ctrl+K 菜单里直接按字母执行对应命令，按 / 或 Tab 进入搜索框。单键只在列表获得焦点时生效，不会吃掉中文输入法的组合键。</p>
     </div>
     <div class="sheet-foot">
       <div class="grow"></div>
@@ -293,6 +362,7 @@
 <script src="vendor/purify.js"></script>
 <script src="vendor/hljs.js"></script>
 <script src="vendor/katex/katex.min.js"></script>
+<script src="tauri-bridge.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -2,8 +2,8 @@
 
 Windows 上的电脑操作 Agent 宿主。打开就是一句话和一个输入框；能力都在，默认不打扰。
 
-> 本轮范围：**界面外壳 + 可用的模型对话 + Agent 架构骨架**。
-> 鼠标/键盘/窗口等电脑控制工具留有注册表、审批策略和事件通道，**尚未实现**，界面与提示词都不会声称能操作电脑。
+> 本轮范围：**界面外壳 + 可用的模型对话 + 重任务运行时（计划 / 终端 / 审批 / 日志）**。
+> 屏幕读取与鼠标键盘控制仍未实现；对话类任务不会声称操作过电脑，重任务只会通过终端执行你审批过的命令。
 
 ![Silo 首屏](docs/screenshot.png)
 
@@ -11,57 +11,66 @@ Windows 上的电脑操作 Agent 宿主。打开就是一句话和一个输入�
 
 ## 快速开始
 
-1. **安装依赖**（首次，需要 Node.js 18+）
-   双击 `install-dependencies.bat`
+1. **准备环境**（首次，需要 Rust 工具链与 Node.js 18+）
+   双击 `install-dependencies.bat`（检查 `cargo`，并装好 Tauri CLI）
 
 2. **配置 API Key**
    启动后按 `Ctrl+,` 打开设置，填 API Key 与模型后点「保存」（或 `Ctrl+S`）。
-   Key 加密后写入本机，不会以明文落盘；也可在终端运行 `configure-silo.bat`。
+   Key 经 DPAPI 加密后写入本机，不会以明文落盘；也可在终端运行 `configure-silo.bat`。
 
 3. **启动**
-   双击 `start-silo.vbs`（不弹控制台），或运行 `npm start`。
+   双击 `start-silo.vbs`（不弹控制台），或运行 `npm run dev`；
+   打包后直接双击 `Silo.exe`。
 
 > 没有 Key 时也能看界面：`set SILO_MOCK=1` 后启动，会返回模拟流式内容。
 
 ## 界面与键盘
 
 首屏只有居中问候与输入框；输入框上只有「附件」和「发送」。
-外观有两套材质：默认 Acrylic，`Ctrl+⇧G` 切到流动玻璃（缓慢漂移的彩色光斑 + 玻璃折射面板）。
+外观有两套材质：默认 Acrylic，`Ctrl+K` `G` 切到流动玻璃（缓慢漂移的彩色光斑 + 玻璃折射面板）。
 
-## 界面与键盘
+重任务会在对话上方出现**进度面板**：左边是 TODO 计划，右边（同一面板内）是六节状态文档——原始任务逐字保留、完成标准、当前状态、证据、未验证的猜想。它既是给人看的进度，也是模型逐项续接上下文的唯一依据。
 
-首屏只有居中问候与输入框；输入框上只有「附件」和「发送」。
+### Ctrl+K 菜单
 
-每个功能都有对应快捷键，`Ctrl /` 里是同一份清单。
+`Ctrl+K` 打开菜单：**按一次是简略版**（最近使用 + 高频命令），**再按一次是详细版**（分页：面板 / 任务 / 运行 / 外观 / 数据 / 其他），第三次关闭。菜单不会自动消失，`Esc` 随时关闭。
+
+- `↑ ↓` 选择，`Enter` 执行，`← →` 在详细版里翻页。
+- 焦点默认在列表，直接按行右侧标注的字母即可执行；按 `/` 或 `Tab` 进入搜索框，`Backspace` 删空后回到列表。
+- 鼠标完全对等：点搜索框、点条目、点空白。
+
+### 控制键优先层
+
+这四类键最容易记住，所以在列表与面板里优先接管（输入框、可编辑区域与终端内保持原生行为）：
+
+| 键 | 列表 / 面板内 | 输入框内 |
+| --- | --- | --- |
+| `Enter` | 打开、确认、展开 | 发送（`Ctrl+Enter` 要求先规划） |
+| `Space` | 勾选 TODO、开关选项 | 输入空格 |
+| `Backspace` | 删除当前项（可撤销） | 删字 |
+| `Esc` | 退出面板回到输入框 | 打断生成 |
+| `↑ ↓` | 逐项移动（等价 `j` / `k`） | 光标移动 |
+| `← →` | 翻页、切标签、审批选项 | 光标移动 |
+| `a` / `e` | 进度面板内新增 / 编辑计划项 | 正常输入 |
+| `x` / `/` | 任务列表内删除 / 搜索 | 正常输入 |
+| `g` `G` | 跳到首 / 尾 | 正常输入 |
+
+### 常驻快捷键
+
 | 快捷键 | 行为 |
 | --- | --- |
-| `Tab` | 展开侧栏；在侧栏内继续 Tab 遍历到最后会自动收起 |
-| `Ctrl ⇧ F` | 搜索任务（展开侧栏并聚焦搜索框） |
-| `Ctrl K` | 命令面板：所有功能的统一入口（含任务切换） |
+| `Ctrl K` | Ctrl+K 菜单（简略版 / 详细版 / 关闭） |
 | `Ctrl N` | 新任务 |
 | `Ctrl ,` | 设置 |
 | `Ctrl S` | 保存设置（设置面板内） |
 | `Ctrl /` | 快捷键说明 |
+| `Ctrl B` | 任务侧栏；光标在空白处时 `Shift+Tab` 同效 |
 | `Alt A` | 附件菜单（图片 / 文件 / 联网开关） |
 | `Ctrl U` | 添加图片 |
 | `Ctrl O` | 添加文件 |
-| `Ctrl ⇧ W` | 联网检索开关 |
-| `Ctrl ⇧ L` | 切换主题（跟随系统 → 浅色 → 深色） |
-| `Ctrl ⇧ G` | 切换材质（Acrylic ↔ 流动玻璃） |
-| `Ctrl ⇧ E` | 导出当前任务（Markdown） |
-| `Ctrl ⇧ A` | 导出全部任务（JSON） |
-| `Ctrl ⇧ I` | 导入备份 |
-| `Ctrl ⇧ D` | 打开数据目录 |
-| `Ctrl ⇧ R` | 重新生成上一条回答 |
-| `Ctrl ⇧ C` | 复制上一条回答 |
-| `Ctrl ⇧ 1–9` | 在系统浏览器打开第 N 条来源 |
-| `Ctrl ⇧ M` | 聚焦消息操作按钮（方向键 + Enter 编辑/复制/删除） |
-| `Ctrl ⇧ ⌫` | 清空全部任务（需确认） |
-| `↑ ↓` | 侧栏 / 菜单 / 命令面板中移动 |
-| `← →` | 消息操作按钮、分段控件间移动 |
-| `Enter` | 发送；列表与菜单中确认 |
 | `Shift Enter` | 输入换行 |
-| `Esc` | 停止生成 / 关闭浮层 / 收起侧栏 / 回到输入框 |
+
+菜单内其余命令：`T` 终端（预留）、`P` 进度面板、`F` 搜索任务、`R` 重新生成、`Y` 复制回答、`W` 联网检索、`L` 主题、`G` 材质、`E` 导出当前、`A` 导出全部、`I` 导入、`D` 数据目录、`H` 快捷键、`M` 聚焦消息操作、`U` 图片、`O` 文件、`X` 清空。
 
 鼠标路径完全对等：按钮、菜单项、删除确认都可以直接点。所有隐藏能力都能在 `Ctrl K` 里找到。
 
@@ -70,6 +79,13 @@ Windows 上的电脑操作 Agent 宿主。打开就是一句话和一个输入�
 | 分类 | 能力 |
 | --- | --- |
 | 对话 | 流式输出、随时停止、重新生成、编辑/删除消息、自动起标题 |
+| 任务分级 | 可观测判据（写入 / 多步 / 跨来源 / 明确要求规划），可说「直接做」降级、「先规划」升级 |
+| 重任务 | 单循环 + 逐项重置上下文；计划、状态文档、证据、独立验证 |
+| 进度面板 | TODO 勾选与增删改、六节状态文档、证据自动汇总，可折叠、跨重启保存 |
+| 工具 | `terminal`（工作区限制 + 审批 + 超时 + 进程树清理）、`todo`、`deliver`、`log_read` |
+| 日志 | 每个任务一份 JSONL，按关键词选择性读取，不整份灌进上下文 |
+| 中断 | 生成中取消流、命令执行中杀进程树、审批等待中撤销 |
+| 上下文 | 默认全量历史吃缓存；超过窗口 35% 才折叠为执行简报（兜底） |
 | 任务 | 多任务列表、搜索、按时间分组、删除确认 |
 | 模型 | `deepseek-flash`（默认）/ `deepseek-reasoner` / 任意 OpenAI 兼容模型；界面内可直接修改并即时生效 |
 | 设置 | 设置面板内编辑 Key / 地址 / 模型 / 温度 / 输出上限 / 图片模型 / 检索参数 / 系统提示词，保存后立即生效 |
@@ -83,43 +99,88 @@ Windows 上的电脑操作 Agent 宿主。打开就是一句话和一个输入�
 ## 架构
 
 ```text
-src/
-├─ main/                 主进程（唯一拥有系统权限的地方）
-│  ├─ main.js            窗口、单实例、silo-img 协议、截图辅助
-│  ├─ preload.js         contextBridge 白名单
-│  ├─ ipc.js             IPC 路由与参数校验
-│  ├─ shared.js          数据目录 / 单实例 / 日志 / 外链
-│  ├─ config.js          配置读取与脱敏
-│  ├─ secret.js          safeStorage(DPAPI) / AES-256-GCM
-│  └─ store.js           任务与图片存储
-├─ agent/                Agent 运行时
-│  ├─ engine.js          一次运行的编排（准备 → 回答）
-│  ├─ provider.js        OpenAI 兼容流式客户端
-│  ├─ prompt.js          系统提示词与检索工具定义
-│  ├─ search.js          联网检索
-│  ├─ events.js          事件协议
-│  ├─ policy.js          审批策略（本轮仅返回放行）
-│  └─ tools/registry.js  电脑工具注册表（本轮为空）
-└─ renderer/             原生 DOM 界面
-   ├─ index.html
-   ├─ styles.css
-   ├─ app.js
-   └─ vendor/            marked / DOMPurify / highlight.js / KaTeX（本地）
+src-tauri/               Rust 后端（唯一后端）
+├─ src/
+│  ├─ main.rs            窗口、单实例、silo-img 协议、命令行入口
+│  ├─ window.rs          自绘标题栏、窗口状态记忆、主题同步
+│  ├─ commands.rs        19 个 command（窗口唯一数据入口）
+│  ├─ cli.rs             命令行设置工具（Silo.exe --config ...）
+│  ├─ config/            配置读写 + 归一化 + 对外脱敏（config.rs）
+│  ├─ secret.rs          CryptProtectData（兼容 Electron v10 密文）
+│  ├─ store.rs           sessions.json 原子写、图片落盘与 gc
+│  ├─ provider.rs        SSE 流、取消、首字前重试
+│  ├─ search.rs          Bing RSS + DuckDuckGo + 正文抽取
+│  ├─ cancel.rs          取消令牌
+│  ├─ approval.rs        审批门（write/control 转人工）
+│  └─ agent/
+│     ├─ engine.rs       任务分级、轻任务编排
+│     ├─ task.rs         重任务单循环（逐项重置上下文）
+│     ├─ state.rs        六节状态文档 + JSONL 审计
+│     ├─ prompt.rs / policy.rs
+│     └─ tools/          terminal（Job Object）、todo / deliver / log_read
+└─ tauri.conf.json       NSIS 打包、WebView2 引导
+
+src/renderer/            原生 DOM 界面（由 Tauri 加载）
+├─ index.html
+├─ styles.css
+├─ app.js
+├─ tauri-bridge.js       window.silo → invoke 的唯一适配层
+└─ vendor/               marked / DOMPurify / highlight.js / KaTeX（本地）
 ```
 
-**没有本地 HTTP 服务，也没有监听端口。** 页面用 `file://` 加载，所有数据经 `window.silo` → IPC → 主进程；API Key 永远不出主进程。
+**没有本地 HTTP 服务，也没有对外监听端口。** 页面由 Tauri 从内嵌资源加载，所有数据经 `window.silo` → command → Rust；API Key 永远不出后端。
+
+### 单一 Rust 后端
+
+渲染层（3k 行原生 DOM）原样保留，只通过一层薄适配 [tauri-bridge.js](src/renderer/tauri-bridge.js) 调用 command。判题、记忆与真值全部在 Rust 侧：
+
+| 能力 | 落点 |
+| --- | --- |
+| 窗口三键 / 拖动 / 双击最大化 | `decorations:false` + `data-tauri-drag-region` + 自绘按钮 |
+| 图片 | `http://silo-img.localhost/images/<id>`（自定义协议，校验 id 挡路径穿越） |
+| API Key | DPAPI 密文写入 `config.json`，界面只拿脱敏值 |
+| 进程树收尾 | Job Object + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` |
+
+### 重任务：单循环 + 逐项重置上下文
+
+判据是可观测的：需要写入、预计 3 步以上、跨多个来源聚合，或用户明确要求先规划。命中即走 `task.js`，否则一对话到底。
+
+`task.js` 不换角色，每一轮都由同一段代码重建输入：
+
+```text
+系统提示 + 原始任务（逐字） + 状态文档 + 当前项
+```
+
+因此上下文长度恒定、前缀稳定（能吃到缓存），交接内容只有一份状态文档，而不是 N 份自述。计划项由 `todo` 维护，`deliver` 就地更新状态文档，`log_read` 从 JSONL 里按关键词取历史细节。
+
+工具只有四个：`terminal`（risk=write，默认人工审批）、`todo`、`deliver`、`log_read`。
+
+### 上下文与压缩
+
+默认保留完整历史。只有估算上下文超过 `contextWindow × 35%` 时才折叠成一份执行简报；实测强制压缩会让前缀缓存失效，成本反而上涨约 2.4 倍，所以它的定位是兜底而不是省钱的常规手段。阈值与窗口都在设置里可调。
 
 ### 事件协议
 
-`agent.start()` 返回 `runId`，事件通过 `silo:agent:event` 推送：
+`agent.start()` 返回 `runId`，事件通过 Tauri 事件 `agent-event` 推送（载荷 `{ runId, event }`）：
 
 ```text
-run-start → model → phase(prepare) → status → step / step-delta
-          → [tool-result | sources | approval-request]
-          → phase(answer) → delta… → usage → done
+轻任务：run-start → model → phase(prepare) → status → step / step-delta
+        → [tool-result | sources] → phase(answer) → delta… → usage → done
+
+重任务：run-start → phase(plan) → step(plan) → plan / progress
+        → phase(work) → step(think|action) → [approval-request → 审批]
+        → plan / progress → … → phase(deliver) → phase(answer) → delta… → usage → done
 ```
 
-`step.kind` 已支持 `think | tool | plan | action | observation | approval`，接入电脑工具时界面无需重做。
+`step.kind` 支持 `think | tool | plan | action | observation | approval`。
+
+### 中断语义
+
+| 状态 | 行为 |
+| --- | --- |
+| 模型生成中 | 取消流，保留已生成内容 |
+| 命令执行中 | 杀掉整棵进程树，该步标记中断 |
+| 审批等待中 | 撤销请求（按拒绝处理） |
 
 ### 接口
 
@@ -128,7 +189,12 @@ window.silo = {
   config:   { get(), set(patch) },
   sessions: { list(), save(sessions) },
   images:   { upload(dataUrl), dataUrl(id) },
-  agent:    { start(messages, { webSearch }), cancel(runId), approve(runId, stepId, ok), onEvent(cb) },
+  agent:    {
+    start(messages, { webSearch, sessionId, plan, progress, mode }),
+    cancel(runId),
+    approve(runId, stepId, ok),
+    onEvent(cb),
+  },
   title:    { generate(messages) },
   search:   { test(query) },
   theme:    { set(theme, source) },
@@ -136,17 +202,19 @@ window.silo = {
 }
 ```
 
-图片以 `silo-img://images/<id>` 读取，主进程校验 id 并禁止路径穿越；CSP 里 `connect-src 'none'`。
+图片以 `http://silo-img.localhost/images/<id>` 读取，后端校验 id 并禁止路径穿越；CSP 里 `connect-src 'none'`。
 
 ## 数据与安全
 
 - 数据目录：开发时项目根 `data/`；打包后优先 exe 同级 `data/`，不可写时回退 `%APPDATA%\Silo\data`。
-- 文件：`sessions.json`、`images/`、`config.json`、`.keyring`、`window.json`、`app.log`。
+- 文件：`sessions.json`（含 `plan` 与 `progress`）、`logs/<sessionId>.jsonl`、`images/`、`config.json`、`.keyring`、`window.json`、`app.log`。
+- 终端工具：默认工作目录限定在工作区，输出截断，超时杀整棵进程树；交互式命令（vim、top、交互 shell）与需密码的命令直接拒绝，不会静默挂起。
+- 审批：`risk=write/control` 的工具默认转人工，界面内允许/拒绝，超时按拒绝处理。
 - 设置：应用内设置面板（`Ctrl+,`）或终端工具（`configure-silo.bat` / `tools/silo-config.js`）都能修改；保存后即时生效，无需重启。
-- API Key 不落明文：Electron 下用 `safeStorage`（Windows DPAPI），纯 Node 下用 AES-256-GCM；界面只显示掩码。
-- 渲染进程：`contextIsolation` + `sandbox`、无 `nodeIntegration`、preload 只暴露白名单方法。
+- API Key 不落明文：用 DPAPI（`CryptProtectData`）加密后写入 `config.json`，密文与当前系统账户绑定；界面只显示掩码。
+- 渲染层只通过白名单 command 访问数据，拿不到任意文件路径；模型输出经 DOMPurify 消毒。
 - 外链一律交给系统浏览器；模型输出经 DOMPurify 消毒。
-- 系统提示词明确当前不能操作电脑，避免模型编造已执行的操作。
+- 对话类系统提示词仍明确「不能操作电脑」，避免编造；只有重任务会通过终端执行审批过的命令。
 
 ## 设置
 
@@ -163,31 +231,34 @@ node tools/silo-config.js set vision-url https://api.siliconflow.cn/v1
 ## 开发
 
 ```bash
-npm start                                   # 正常启动
-npm run config                              # 修改设置
-$env:SILO_MOCK='1'; npm start               # 模拟流式内容，无需 Key
-$env:SILO_DATA='D:\tmp\silo'; npm start     # 用独立数据目录
-node_modules\electron\dist\electron.exe tools\shot.js out.png   # 真实窗口截图
-npm run dist                                # 打包 release\Silo-<version>-win-x64 + zip
+npm run dev                                 # 开发版（Tauri 窗口）
+npm run build                               # 打包 src-tauri\target\release\bundle\nsis\Silo_<version>_x64-setup.exe
+npm test                                    # Rust 单测 + 重任务冒烟（本地假端点，不联网）
+$env:SILO_MOCK='1'; npm run dev              # 模拟流式内容，无需 Key
+$env:SILO_DATA='D:\tmp\silo'; npm run dev    # 用独立数据目录
+configure-silo.bat                           # 终端改设置（Silo.exe --config ...）
+build.bat                                   # 双击打包
 ```
 
-`tools/shot.js` 支持 `SILO_SHOT_JS` 注入一段脚本做冒烟（例如发送一条消息等它流完再截图）。
+`configure-silo.bat` 直接转发给 `Silo.exe --config`，参数与旧脚本一致：`show` / `path` / `set <字段> <值>` / `key` / `clear-key` / `reset`。
 
 ## 后续计划
 
-1. 工具注册表接入屏幕读取、窗口/进程/文件操作。
-2. 控制类工具默认进入 `approval-request`，界面弹出审批面板。
-3. 操作计划（plan）与观察（observation）步骤复用现有步骤渲染。
-4. 任务级权限范围与操作日志。
+1. 屏幕读取与鼠标键盘控制（终端覆盖不了「点按钮、读屏」类任务）。
+2. 并行任务与多标签终端。
+3. Canvas 只读渲染（HTML / diff / 图片 / 文档）。
+4. 压缩触发后的质量评测方式（人工评分或 LLM judge）。
 
 ## 目录说明
 
 ```text
 start-silo.vbs             双击启动（无控制台）
-install-dependencies.bat   首次安装依赖
-configure-silo.bat         终端修改设置
-build.bat                  打包（Windows 10/11 x64）
-tools/                     设置 CLI、菜单脚本、打包、截图
+install-dependencies.bat   首次检查 Rust 工具链并装 Tauri CLI
+configure-silo.bat         终端修改设置（Silo.exe --config）
+build.bat                  打包安装包（NSIS）
+src-tauri/                 Rust 后端 + 自绘标题栏 + 打包配置
+src/renderer/              原生 DOM 界面（Tauri 加载）
+tools/config-menu.ps1      打包版的交互式设置菜单（调用 --config）
 build/icon.ico             应用图标
 docs/screenshot.png        首屏截图
 ```

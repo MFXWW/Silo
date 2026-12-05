@@ -5,26 +5,27 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo   Silo 打包（Windows 10/11 x64）
+echo   Silo 打包（Windows 10/11 x64 · Tauri 2）
 echo ============================================
 echo.
 
-where node >nul 2>nul
+where cargo >nul 2>nul
 if errorlevel 1 (
-  echo [错误] 未检测到 Node.js，请先安装：https://nodejs.org/
+  echo [错误] 未检测到 Rust 工具链，请先安装：https://rustup.rs/
   pause
   exit /b 1
 )
-if not exist "node_modules\electron-builder\package.json" (
-  echo [错误] 依赖不完整，请先运行 install-dependencies.bat。
-  pause
-  exit /b 1
+if not exist "node_modules\@tauri-apps\cli" (
+  echo [提示] 未找到 Tauri CLI，正在安装...
+  call npm install --no-audit --no-fund
+  if errorlevel 1 (
+    echo [错误] 依赖安装失败，请检查网络后重试。
+    pause
+    exit /b 1
+  )
 )
 
-set "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/"
-set "ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/"
-
-node "tools\build.js"
+call npx tauri build
 if errorlevel 1 (
   echo.
   echo [失败] 打包失败，请查看上方日志。
@@ -33,5 +34,5 @@ if errorlevel 1 (
 )
 
 echo.
-echo [完成] release\ 下已生成目录与 zip。
+echo [完成] 安装包：src-tauri\target\release\bundle\nsis\
 pause

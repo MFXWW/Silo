@@ -1,12 +1,15 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-where node >nul 2>nul
-if errorlevel 1 (
-  echo 未找到 Node.js，请先安装 Node.js 18+ 或运行 install-dependencies.bat。
+
+set "SILO_EXE=%~dp0src-tauri\target\release\silo.exe"
+if not exist "%SILO_EXE%" (
+  echo 未找到 Silo.exe，请先运行 build.bat 打包。
   pause
   exit /b 1
 )
-node "%~dp0tools\silo-config.js" %*
-echo.
-pause
+
+"%SILO_EXE%" --config %*
+set "CODE=%ERRORLEVEL%"
+if "%~1"=="" pause
+exit /b %CODE%

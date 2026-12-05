@@ -1,0 +1,6 @@
+{"id":"qa-short","category":"light","webSearch":false,"prompt":"用一句话解释什么是 PagedAttention。"}
+{"id":"qa-why","category":"light","webSearch":false,"prompt":"为什么 CPU 的分支预测在循环里效果特别好？三句话以内。"}
+{"id":"research-lite","category":"research","webSearch":true,"prompt":"DeepSeek 的 prompt cache 命中与未命中在计费上有什么区别？给出关键数字。"}
+{"id":"code-multi","category":"heavy","webSearch":false,"prompt":"写一个 Node.js 脚本：递归统计目录下所有 .js 文件的总行数，按目录分组输出，并处理符号链接循环。"}
+{"id":"doc-summary","category":"heavy","webSearch":false,"prompt":"给一篇 3000 字左右的技术文档写摘要：先给 5 条要点，再给一段不超过 120 字的概述，不要编造文档中没有的内容。"}
+{"id":"troubleshoot","category":"heavy","webSearch":false,"prompt":"Electron 应用在 Windows 上启动后白屏，控制台没有报错。列出排查顺序，每一步说明预期看到什么。"}
