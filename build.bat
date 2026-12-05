@@ -29,7 +29,7 @@ if not exist "node_modules\@tauri-apps\cli" (
   )
 )
 
-call npx tauri build
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\build-portable.ps1"
 if errorlevel 1 (
   echo.
   echo [失败] 打包失败，请查看上方日志。
@@ -38,5 +38,5 @@ if errorlevel 1 (
 )
 
 echo.
-echo [完成] 安装包：src-tauri\target\release\bundle\nsis\
+echo [完成] 免安装便携版：release\Silo-^<版本^>-win-x64\ 及同名 zip
 pause

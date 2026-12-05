@@ -8,7 +8,7 @@
   "private": true,
   "scripts": {
     "dev": "tauri dev",
-    "build": "tauri build",
+    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-portable.ps1",
     "config": "cargo run --release --manifest-path src-tauri/Cargo.toml -- --config",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml"
   },

@@ -33,6 +33,6 @@ if errorlevel 1 (
 echo.
 echo 依赖就绪：
 echo   npm run dev          启动开发版
-echo   npm run build        打包
+echo   npm run build        打包便携版
 echo   configure-silo.bat   终端修改设置
 pause

@@ -20,7 +20,7 @@ Windows 上的电脑操作 Agent 宿主。打开就是一句话和一个输入�
 
 3. **启动**
    双击 `start-silo.vbs`（不弹控制台），或运行 `npm run dev`；
-   打包后直接双击 `Silo.exe`。
+   打包后在 `release\Silo-<版本>-win-x64\` 里双击 `Silo.exe`，免安装。
 
 > 没有 Key 时也能看界面：`set SILO_MOCK=1` 后启动，会返回模拟流式内容。
 
@@ -118,7 +118,7 @@ src-tauri/               Rust 后端（唯一后端）
 │     ├─ state.rs        六节状态文档 + JSONL 审计
 │     ├─ prompt.rs / policy.rs
 │     └─ tools/          terminal（Job Object）、todo / deliver / log_read
-└─ tauri.conf.json       NSIS 打包、WebView2 引导
+└─ tauri.conf.json       便携版打包配置（不生成安装包）
 
 src/renderer/            原生 DOM 界面（由 Tauri 加载）
 ├─ index.html
@@ -232,12 +232,12 @@ node tools/silo-config.js set vision-url https://api.siliconflow.cn/v1
 
 ```bash
 npm run dev                                 # 开发版（Tauri 窗口）
-npm run build                               # 打包 src-tauri\target\release\bundle\nsis\Silo_<version>_x64-setup.exe
+npm run build                               # 打包免安装便携版 release\Silo-<version>-win-x64（含同名 zip）
 npm test                                    # Rust 单测 + 重任务冒烟（本地假端点，不联网）
 $env:SILO_MOCK='1'; npm run dev              # 模拟流式内容，无需 Key
 $env:SILO_DATA='D:\tmp\silo'; npm run dev    # 用独立数据目录
 configure-silo.bat                           # 终端改设置（Silo.exe --config ...）
-build.bat                                   # 双击打包
+build.bat                                   # 双击打包便携版
 ```
 
 `configure-silo.bat` 直接转发给 `Silo.exe --config`，参数与旧脚本一致：`show` / `path` / `set <字段> <值>` / `key` / `clear-key` / `reset`。
@@ -255,10 +255,13 @@ build.bat                                   # 双击打包
 start-silo.vbs             双击启动（无控制台）
 install-dependencies.bat   首次检查 Rust 工具链并装 Tauri CLI
 configure-silo.bat         终端修改设置（Silo.exe --config）
-build.bat                  打包安装包（NSIS）
+build.bat                  打包免安装便携版（release\Silo-<版本>-win-x64）
 src-tauri/                 Rust 后端 + 自绘标题栏 + 打包配置
 src/renderer/              原生 DOM 界面（Tauri 加载）
 tools/config-menu.ps1      打包版的交互式设置菜单（调用 --config）
+tools/build-portable.ps1   编译并打包便携版
+tools/package-portable.ps1 生成便携版目录与 zip
+tools/portable-readme.txt  便携版 README 模板
 build/icon.ico             应用图标
 docs/screenshot.png        首屏截图
 ```

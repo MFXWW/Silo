@@ -122,7 +122,7 @@ src-tauri/
 | **P3 工具层** | terminal（Job Object 杀树、交互式拒绝、截断、超时）+ todo / deliver / log_read | 3 | 冒烟任务通过；超时后无残留进程；审批超时按拒绝 |
 | **P4 编排** | engine、task、state、policy、prompt 移植，事件协议不变 | 5 | 同一任务两边事件序列相同（时间戳除外） |
 | **P5 检索** | Bing RSS + DuckDuckGo + 正文抓取 + `[1][2]` 引用 | 2 | `testSearch` 返回结构一致 |
-| **P6 打包** | NSIS、WebView2 检测、图标、签名、便携 `data/` 回退 | 2 | 干净 Win11 上装完 ≤ 12 MB，无外部依赖 |
+| **P6 打包** | 便携目录 + zip、WebView2 提示、图标、便携 `data/` 回退 | 2 | 解压即用，无需安装；干净 Win11 上 ≤ 12 MB |
 | **P7 回归** | 五项验收 + 冒烟脚本 + 双版本并行对跑 | 3 | 全表达标 |
 
 P0 必须第一个做：它是唯一在验证中失败的项。
@@ -251,7 +251,7 @@ strip = true
 | 项目 | Electron 基线 | 目标 | 实测 | 结论 |
 | --- | --- | --- | --- | --- |
 | 安装后体积 | 310 MB 目录 | ≤ 12 MB | 5.53 MB（单个 exe） | 达标 |
-| 分发包 | 135.76 MB zip | ≤ 4 MB | 2.22 MB（NSIS） | 达标 |
+| 分发包 | 135.76 MB zip | ≤ 4 MB | 2.76 MB（便携 zip） | 达标 |
 | 窗口出现 | 763 ms | ≤ 450 ms | 294 ms（热）/ 798 ms（冷） | 达标 |
 | 首帧（bridge 就绪） | 328 ms | ≤ 400 ms | 约 636 ms | 未达标，见下 |
 | 自绘标题栏 | 系统绘制 | 像素对齐 | 三键 46×40、随主题变色、双击最大化可用 | 达标 |
@@ -277,10 +277,10 @@ strip = true
 ```powershell
 # 测试（不联网、不需要 Key）
 cd src-tauri; cargo test
-npm test                       # Electron 侧的同一批冒烟
+npm test                       # 与 cargo test 相同（Rust 单测 + 重任务冒烟）
 
-# 打包
-npm run tauri:build            # → src-tauri\target\release\bundle\nsis\Silo_2.0.0_x64-setup.exe
+# 打包（免安装便携版）
+npm run build                  # → release\Silo-2.0.0-win-x64\ 及同名 zip
 ```
 
 渲染层只在三处改动之外多了一个适配层：[tauri-bridge.js](../src/renderer/tauri-bridge.js)（唯一接触 `__TAURI__` 的文件，检测不到时直接退出）。
@@ -291,6 +291,6 @@ Node 后端（`src/main`、`src/agent`）与 Electron 相关工具（`tools/buil
 
 - **配置入口**：改为 Rust 内置 CLI `Silo.exe --config ...`（`show / path / set / key / clear-key / reset`），`configure-silo.bat` 与 `tools/config-menu.ps1` 都转发到它，不再依赖 Node。
 - **自检**：`cargo test`（5 项，含 mock 协议与重任务冒烟）；原 `npm test` 指向同一套测试。
-- **入口脚本**：`start-silo.vbs` 优先启动 `Silo.exe`（便携）或 `src-tauri\target\release\silo.exe`（开发）；`build.bat` 走 `npx tauri build`。
+- **入口脚本**：`start-silo.vbs` 优先启动 `Silo.exe`（便携）或 `src-tauri\target\release\silo.exe`（开发）；`build.bat` 走 `npx tauri build --no-bundle`，再由 `tools/package-portable.ps1` 生成 `release\Silo-<版本>-win-x64\` 与同名 zip（不再生成 NSIS 安装包）。
 - **渲染层简化**：去掉 Electron 分支（`window.__TAURI__` 三元、`silo-img:` 协议、`html:not([data-tauri])` 规则），图片固定走 `http://silo-img.localhost`。
 - **`bench/`**：针对已删除的 Node 后端，保留作计量方法参考，不再可直接运行。
