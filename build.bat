@@ -10,6 +10,10 @@ echo ============================================
 echo.
 
 where cargo >nul 2>nul
+if errorlevel 1 if defined CARGO_HOME if exist "%CARGO_HOME%\bin\cargo.exe" set "PATH=%CARGO_HOME%\bin;%PATH%"
+where cargo >nul 2>nul
+if errorlevel 1 if exist "%USERPROFILE%\.cargo\bin\cargo.exe" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+where cargo >nul 2>nul
 if errorlevel 1 (
   echo [错误] 未检测到 Rust 工具链，请先安装：https://rustup.rs/
   pause
