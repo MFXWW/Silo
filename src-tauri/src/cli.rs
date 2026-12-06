@@ -118,7 +118,7 @@ fn show() -> String {
 fn usage() -> String {
     format!(
         "\r\nSilo 设置（命令行入口；应用内 Ctrl+, 亦可直接修改）\r\n\r\n\
-用法：\r\n  Silo.exe --config [--data <目录>]            交互式菜单\r\n\
+用法：\r\n  Silo.exe --config [--data <目录>]            打印本帮助\r\n\
   Silo.exe --config show                       查看当前设置\r\n\
   Silo.exe --config path                       显示配置文件路径\r\n\
   Silo.exe --config set <字段> <值>            修改单个字段\r\n\

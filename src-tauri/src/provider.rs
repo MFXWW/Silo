@@ -172,6 +172,38 @@ pub async fn request_json(
     }
 }
 
+/// 把 `pending` 中已完整的 UTF-8 前缀解码进 `out`；不完整的尾部字节保留，
+/// 等待下一个网络分片补齐。只有真正的非法字节才会按 lossy 语义替换为 U+FFFD。
+fn drain_utf8(pending: &mut Vec<u8>, out: &mut String) {
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(s) => {
+                out.push_str(s);
+                pending.clear();
+                return;
+            }
+            Err(e) => {
+                let valid = e.valid_up_to();
+                if valid > 0 {
+                    if let Ok(s) = std::str::from_utf8(&pending[..valid]) {
+                        out.push_str(s);
+                    }
+                    pending.drain(..valid);
+                }
+                match e.error_len() {
+                    // 尾部是一个被切断的多字节序列：保留，等下一片
+                    None => return,
+                    // 真非法序列：吃掉这段并补一个替换字符
+                    Some(n) => {
+                        out.push('\u{FFFD}');
+                        pending.drain(..n);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn parse_sse_line(line: &str, on_event: &mut dyn FnMut(&Value)) -> bool {
     let data = match line.strip_prefix("data:") {
         Some(d) => d.trim(),
@@ -205,6 +237,7 @@ where
         let result = async {
             let res = request_chat(cfg, payload, cancel, 0).await?;
             let mut stream = res.bytes_stream();
+            let mut pending: Vec<u8> = Vec::new();
             let mut buf = String::new();
             loop {
                 let item = tokio::select! {
@@ -217,13 +250,24 @@ where
                     Some(Ok(b)) => b,
                     Some(Err(e)) => return Err(PErr::Net(e.to_string())),
                 };
-                buf.push_str(&String::from_utf8_lossy(&bytes).replace("\r\n", "\n"));
+                // 分片边界可能落在多字节 UTF-8 字符中间：把不完整的尾部留到下一片再解码，
+                // 不能对每个分片单独 from_utf8_lossy（否则汉字会被拆成 U+FFFD）。
+                pending.extend_from_slice(&bytes);
+                drain_utf8(&mut pending, &mut buf);
                 loop {
-                    let idx = match buf.find("\n\n") {
-                        Some(i) => i,
+                    // 事件之间以空行分隔，兼容 `\r\n\r\n` 与 `\n\n`
+                    let sep = match (buf.find("\r\n\r\n"), buf.find("\n\n")) {
+                        (Some(a), Some(b)) if a <= b => Some((a, 4)),
+                        (Some(_), Some(b)) => Some((b, 2)),
+                        (Some(a), None) => Some((a, 4)),
+                        (None, Some(b)) => Some((b, 2)),
+                        (None, None) => None,
+                    };
+                    let (idx, sep_len) = match sep {
+                        Some(v) => v,
                         None => break,
                     };
-                    let chunk: String = buf.drain(..idx + 2).collect();
+                    let chunk: String = buf.drain(..idx + sep_len).collect();
                     for line in chunk.split('\n') {
                         let got = {
                             let mut cb = |evt: &Value| {
