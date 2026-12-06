@@ -77,7 +77,7 @@ function Edit-Field {
   Refresh-Summary
 }
 
-# ---- 命令行模式：直接把参数转发给 Node 工具 ----
+# ---- 命令行模式：直接把参数转发给 Silo.exe --config ----
 if ($Rest.Count -gt 0) {
   if (($Rest[0] -eq 'key' -or $Rest[0] -eq 'set-key') -and $Rest.Count -eq 1) {
     $sec = Read-Host -AsSecureString '粘贴 API Key（输入不回显，回车确认）'
@@ -99,6 +99,8 @@ while ($true) {
   Write-Host '  1 API 地址   2 模型         3 图片理解模型'
   Write-Host '  4 图片 API   5 温度         6 最大 tokens'
   Write-Host '  7 系统提示词 8 搜索结果数   9 抓取页数'
+  Write-Host ' 10 工作区目录 11 终端工具   12 终端超时'
+  Write-Host ' 13 上下文窗口 14 压缩阈值'
   Write-Host '  k 设置 API Key   d 删除 API Key   r 恢复默认   q 退出'
   Write-Host ''
   $choice = (Read-Host '请选择').Trim().ToLower()
@@ -125,6 +127,18 @@ while ($true) {
     }
     '8' { Edit-Field 'searchResults' '搜索结果数 3~10' }
     '9' { Edit-Field 'searchPages' '抓取正文页数 0~5' }
+    '10' { Edit-Field 'workspaceDir' '工作区目录（留空用启动目录）' }
+    '11' {
+      $v = (Read-Host '终端工具 on/off（直接回车保持）').Trim().ToLower()
+      if ($v -eq 'on' -or $v -eq 'off') {
+        Invoke-ConfigTool @('set', 'terminalEnabled', $v) | Out-Null
+        if ($script:LastExit -ne 0) { Write-Host '保存失败' } else { Write-Host '已保存' }
+        Refresh-Summary
+      } elseif ($v) { Write-Host '请输入 on 或 off' }
+    }
+    '12' { Edit-Field 'terminalTimeout' '终端超时（秒，5~600）' }
+    '13' { Edit-Field 'contextWindow' '上下文窗口 tokens（16000~2000000）' }
+    '14' { Edit-Field 'compactPercent' '压缩阈值 %（5~95）' }
     'k' {
       $sec = Read-Host -AsSecureString '粘贴 API Key（输入不回显，回车确认）'
       $plain = Convert-SecureToPlain $sec

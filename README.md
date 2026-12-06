@@ -63,15 +63,17 @@ Windows 上的电脑操作 Agent 宿主。简单而强大。
 | `Ctrl ,` | 设置 |
 | `Ctrl S` | 保存设置（设置面板内） |
 | `Ctrl /` | 快捷键说明 |
-| `Ctrl B` | 任务侧栏；光标在空白处时 `Shift+Tab` 同效 |
+| `Ctrl B` | 任务侧栏；光标在空白处时 `Shift+Tab` 同效（再次按下收起） |
+| `Ctrl ⇧ W` | 联网检索开关 |
+| `Ctrl ⇧ C` | 复制最后一条回答 |
 | `Alt A` | 附件菜单（图片 / 文件 / 联网开关） |
 | `Ctrl U` | 添加图片 |
 | `Ctrl O` | 添加文件 |
 | `Shift Enter` | 输入换行 |
 
-菜单内其余命令：`T` 终端（预留）、`P` 进度面板、`D` 状态文档（面板页）、`F` 搜索任务、`R` 重新生成、`Y` 复制回答、`W` 联网检索、`L` 主题、`G` 材质、`E` 导出当前、`A` 导出全部、`I` 导入、`D` 数据目录、`H` 快捷键、`M` 聚焦消息操作、`U` 图片、`O` 文件、`X` 清空。
+菜单内其余命令：`P` 进度面板、`D` 状态文档（面板页）、`F` 搜索任务、`R` 重新生成、`Y` 复制回答、`W` 联网检索、`L` 主题、`G` 材质、`E` 导出当前、`A` 导出全部、`I` 导入、`D` 数据目录、`H` 快捷键、`M` 聚焦消息操作、`U` 图片、`O` 文件、`X` 清空。
 
-鼠标路径完全对等：按钮、菜单项、删除确认都可以直接点。所有能力都能在 `Ctrl K` 里找到。
+鼠标路径完全对等：按钮、菜单项、删除确认都可以直接点。菜单覆盖上面的隐藏命令；停止生成、删除任务、编辑/删除消息、查看图片等常用操作保留在界面按钮和快捷键上。
 
 ## 功能
 
@@ -272,7 +274,7 @@ configure-silo.bat         终端修改设置（Silo.exe --config）
 build.bat                  打包免安装便携版（release\Silo-<版本>-win-x64）
 src-tauri/                 Rust 后端 + 自绘标题栏 + 打包配置
 src/renderer/              原生 DOM 界面（Tauri 加载）
-tools/config-menu.ps1      打包版的交互式设置菜单（PowerShell 读隐藏输入，调用 --config）
+tools/config-menu.ps1      开发用交互式设置菜单（不随便携版打包）
 tools/build-portable.ps1   编译并打包便携版
 tools/package-portable.ps1 生成便携版目录与 zip
 tools/portable-readme.txt  便携版 README 模板

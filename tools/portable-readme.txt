@@ -10,12 +10,12 @@ Silo {{VERSION}}（Windows 10 / 11 · x64）
 
 【数据位置】
   优先使用 exe 同级的 data\（便携），目录不可写时自动回退到 %APPDATA%\Silo\data。
-  首次启动后会生成：
-    config.json    设置（API Key 经 DPAPI 加密，不以明文落盘）
-    sessions.json  任务记录
-    images\        对话图片
-    window.json    窗口位置大小
-    app.log        启动日志
+  以下文件在需要时创建，不一定首次启动就全部出现：
+    config.json    首次保存设置后生成（API Key 经 DPAPI 加密，不以明文落盘）
+    sessions.json  首次保存任务后生成
+    images\        首次添加图片后生成
+    window.json    关闭窗口时保存位置大小
+    app.log        启动时写入启动日志
 
 【修改设置】
   在应用里按 Ctrl+, 直接修改并即时生效；也可运行本目录的 configure-silo.bat：
@@ -24,7 +24,7 @@ Silo {{VERSION}}（Windows 10 / 11 · x64）
     "configure-silo.bat" key
 
 【键盘】
-  Tab 侧栏 / Ctrl+K 命令面板 / Ctrl+, 设置 / Ctrl+/ 快捷键 / Esc 停止或关闭浮层。
+  Ctrl+B 侧栏（空白处 Shift+Tab 同效）/ Ctrl+K 命令面板 / Ctrl+, 设置 / Ctrl+/ 快捷键 / Esc 停止或关闭浮层。
 
 【提示】
   首次运行若被 Windows SmartScreen 拦截，点「更多信息 → 仍要运行」。

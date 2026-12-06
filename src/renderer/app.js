@@ -2680,7 +2680,7 @@
   }
 
   function moveActionFocus(delta) {
-    const acts = document.activeElement?.closest?.('.acts');
+    const acts = document.activeElement?.closest?.('.acts, .approve-acts');
     if (!acts) return false;
     const buttons = $$('button', acts);
     const i = buttons.indexOf(document.activeElement);
@@ -2691,6 +2691,8 @@
       next.focus();
       return true;
     }
+    // 审批卡只有左右两个按钮，上下不跨消息
+    if (acts.classList.contains('approve-acts')) return true;
     // 上下：切换消息
     const allActs = $$('#thread .msg .acts').filter((el) => el.offsetParent !== null);
     const idx = allActs.indexOf(acts);
@@ -2704,6 +2706,7 @@
   document.addEventListener(
     'keydown',
     (e) => {
+      if (e.isComposing) return;
       const key = e.key;
       const mod = e.ctrlKey || e.metaKey;
       const el = document.activeElement;
@@ -2736,7 +2739,7 @@
         }
         if (canShiftTabInto()) {
           e.preventDefault();
-          openSidebar();
+          toggleSidebar();
         }
         return;
       }
@@ -2823,6 +2826,16 @@
           toggleSidebar();
           return;
         }
+        if (k === 'w' && e.shiftKey) {
+          e.preventDefault();
+          toggleWeb();
+          return;
+        }
+        if (k === 'c' && e.shiftKey) {
+          e.preventDefault();
+          copyLastAnswer();
+          return;
+        }
         if (k === 's' && !$('#settingsLayer').hidden) {
           e.preventDefault();
           saveSettings();
@@ -2896,7 +2909,8 @@
       }
 
       // 侧栏内：方向键 / j k / Enter / 删除 / 搜索 / 首尾
-      if (sidebarOpen() && !overlayOpen() && el?.closest?.('#sidebar')) {
+      // 搜索框等可编辑元素里保持原生输入，不劫持单键
+      if (sidebarOpen() && !overlayOpen() && !inField && el?.closest?.('#sidebar')) {
         if (key === 'ArrowDown' || key === 'j') {
           e.preventDefault();
           moveSessionCursor(1);
@@ -2950,8 +2964,8 @@
         }
       }
 
-      // 消息操作内：左右切换按钮，上下切换消息
-      if (el?.closest?.('.acts')) {
+      // 消息操作 / 审批卡内：左右切换按钮，上下切换消息
+      if (el?.closest?.('.acts, .approve-acts')) {
         if (key === 'ArrowRight') {
           e.preventDefault();
           moveActionFocus(1);
@@ -3109,12 +3123,17 @@
               toast(res?.reason || '该审批请求已失效', 'error');
               return;
             }
-            const step = (run.message.steps || []).find((s) => (s.stepId || s.id) === stepId);
+            // 审批卡与动作步骤共用 stepId，必须更新审批卡本身，否则按钮会残留
+            const steps = run.message.steps || [];
+            const step =
+              steps.find((s) => s.kind === 'approval' && s.stepId === stepId) ||
+              steps.find((s) => (s.stepId || s.id) === stepId);
             if (step) {
               step.decided = allowed;
               step.state = allowed ? 'done' : 'error';
             }
             setRunNote(allowed ? '已允许，继续执行…' : '已拒绝，正在调整…');
+            persistSessions();
             scheduleStream();
           })
           .catch(() => toast('审批提交失败', 'error'));
