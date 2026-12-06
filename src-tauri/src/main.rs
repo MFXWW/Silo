@@ -54,6 +54,9 @@ fn main() {
         std::process::exit(code);
     }
 
+    // 启动耗时日志：页面开始加载/完成时各记一笔，缓慢时能一眼看出卡在哪
+    let started = std::time::Instant::now();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
@@ -85,7 +88,7 @@ fn main() {
             commands::window_close,
             commands::window_is_maximized,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             logger::log(&format!(
                 "[Silo] 启动，数据目录：{}",
                 paths::data_dir().to_string_lossy()
@@ -94,21 +97,53 @@ fn main() {
             // 窗口配置留在 tauri.conf.json（create:false），这里创建以便挂上首帧回调
             let conf = app.config().app.windows.first().cloned();
             if let Some(conf) = conf {
-                let win = tauri::WebviewWindowBuilder::from_config(&*app, &conf)?
-                    .on_page_load(|webview, payload| {
-                        if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
-                            let _ = webview.show();
-                            let _ = webview.set_focus();
+                // 先套上记忆的位置/大小，再让窗口直接可见：
+                // WebView2 初始化要几百毫秒，先出窗（底色已铺好）比干等快得多，也不会“居中再跳位”。
+                let mut builder = tauri::WebviewWindowBuilder::from_config(&*app, &conf)?;
+                // 上次的主题决定窗口底色；页面里的 boot.js 会在首帧前套同一套颜色
+                let saved_theme = window::read_theme();
+                if let Some(t) = saved_theme.as_deref() {
+                    let (r, g, b) = if t == "light" { (246u8, 246u8, 248u8) } else { (20u8, 20u8, 22u8) };
+                    builder = builder.background_color(tauri::window::Color(r, g, b, 255));
+                }
+                if let Some(b) = window::initial_bounds() {
+                    if let (Some(x), Some(y)) = (b.x, b.y) {
+                        builder = builder.position(x, y);
+                    }
+                    if let (Some(w), Some(h)) = (b.width, b.height) {
+                        builder = builder.inner_size(w, h);
+                    }
+                    if b.maximized {
+                        builder = builder.maximized(true);
+                    }
+                }
+
+                let win = builder
+                    .visible(true)
+                    .on_page_load(move |webview, payload| {
+                        // 导航一开始就把窗口亮出来（底色已由 backgroundColor 铺好），
+                        // 不再等全部资源加载完，体感上少等约半秒。
+                        let ms = started.elapsed().as_millis();
+                        match payload.event() {
+                            tauri::webview::PageLoadEvent::Started => {
+                                logger::log(&format!("[Silo] 页面开始加载（{} ms），显示窗口", ms));
+                                let _ = webview.show();
+                                let _ = webview.set_focus();
+                            }
+                            tauri::webview::PageLoadEvent::Finished => {
+                                logger::log(&format!("[Silo] 页面加载完成（{} ms）", ms));
+                                let _ = webview.show();
+                                let _ = webview.set_focus();
+                            }
                         }
                     })
                     .build()?;
 
-                window::restore(&win);
-                let theme = match win.theme() {
-                    Ok(tauri::Theme::Light) => "light",
-                    _ => "dark",
-                };
-                window::apply_theme(&win, theme);
+                let theme = saved_theme.unwrap_or_else(|| match win.theme() {
+                    Ok(tauri::Theme::Light) => "light".to_string(),
+                    _ => "dark".to_string(),
+                });
+                window::apply_theme(&win, &theme);
 
                 let saved = win.clone();
                 win.on_window_event(move |event| {
@@ -120,7 +155,7 @@ fn main() {
                 // 兜底：页面加载回调异常时也要把窗口显示出来
                 let fallback = win.clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
                     let _ = fallback.show();
                 });
             }

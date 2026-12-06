@@ -1308,6 +1308,15 @@ html[data-theme="dark"] {
 
 .doc-input:focus { border-color: var(--primary); }
 
+/* 状态文档浮层：比面板里宽松一档 */
+#docLayer .doc {
+  grid-template-columns: 88px 1fr;
+  gap: 10px 12px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+#docLayer .doc-input { font-size: 13px; }
+
 /* ---------------- 输入区 ---------------- */
 
 .composer-dock {

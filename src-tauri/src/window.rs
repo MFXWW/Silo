@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
-use tauri::{LogicalPosition, LogicalSize, Position, Size, WebviewWindow};
+use tauri::WebviewWindow;
 
 use crate::paths;
 
@@ -60,18 +60,43 @@ pub fn save(win: &WebviewWindow) {
     let _ = std::fs::write(state_path(), serde_json::to_string(&out).unwrap_or_default());
 }
 
-pub fn restore(win: &WebviewWindow) {
-    if let Some(st) = read_state() {
-        let num = |key: &str| st.get(key).and_then(|v| v.as_f64());
-        if let (Some(x), Some(y)) = (num("x"), num("y")) {
-            let _ = win.set_position(Position::Logical(LogicalPosition::new(x, y)));
-        }
-        if let (Some(w), Some(h)) = (num("width"), num("height")) {
-            let _ = win.set_size(Size::Logical(LogicalSize::new(w.max(MIN_W), h.max(MIN_H))));
-        }
-        if st.get("maximized").and_then(|v| v.as_bool()).unwrap_or(false) {
-            let _ = win.maximize();
-        }
+/// 上次关闭时记住的窗口几何；创建时一次性应用，窗口可以直接以可见状态出现
+pub struct InitialBounds {
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub maximized: bool,
+}
+
+pub fn initial_bounds() -> Option<InitialBounds> {
+    let st = read_state()?;
+    let num = |key: &str| st.get(key).and_then(|v| v.as_f64());
+    Some(InitialBounds {
+        x: num("x"),
+        y: num("y"),
+        width: num("width").map(|w| w.max(MIN_W)),
+        height: num("height").map(|h| h.max(MIN_H)),
+        maximized: st.get("maximized").and_then(|v| v.as_bool()).unwrap_or(false),
+    })
+}
+
+fn theme_path() -> PathBuf {
+    paths::data_dir().join("theme")
+}
+
+/// 记住上次的明暗主题：窗口先于页面出现，底色必须在创建时就对
+pub fn save_theme(theme: &str) {
+    let value = if theme == "light" { "light" } else { "dark" };
+    let _ = std::fs::write(theme_path(), value);
+}
+
+pub fn read_theme() -> Option<String> {
+    let text = std::fs::read_to_string(theme_path()).ok()?;
+    match text.trim() {
+        "light" => Some("light".to_string()),
+        "dark" => Some("dark".to_string()),
+        _ => None,
     }
 }
 
@@ -82,6 +107,7 @@ pub fn apply_theme(win: &WebviewWindow, theme: &str) {
     } else {
         ((20u8, 20u8, 22u8), tauri::Theme::Dark)
     };
+    save_theme(theme);
     let _ = win.set_theme(Some(t));
     let _ = win.set_background_color(Some(tauri::window::Color(bg.0, bg.1, bg.2, 255)));
 }

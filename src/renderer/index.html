@@ -7,6 +7,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Silo</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230067c0'/%3E%3Ccircle cx='32' cy='32' r='12' fill='none' stroke='white' stroke-width='5'/%3E%3C/svg%3E">
+<script src="boot.js"></script>
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="vendor/katex/katex.min.css">
 </head>
@@ -68,21 +69,6 @@
             <span class="todo-form-hint">Enter 添加 · Esc 取消</span>
           </form>
         </div>
-        <div class="progress-sec">
-          <div class="progress-title"><span>状态文档</span></div>
-          <dl class="doc">
-            <dt>原始任务</dt>
-            <dd id="docOriginal" class="doc-text"></dd>
-            <dt>完成标准</dt>
-            <dd><textarea id="docCriteria" class="doc-input" rows="2" spellcheck="false" placeholder="达到什么条件算做完"></textarea></dd>
-            <dt>当前状态</dt>
-            <dd><textarea id="docStatus" class="doc-input" rows="2" spellcheck="false" placeholder="正在做什么 / 下一步 / 阻塞项"></textarea></dd>
-            <dt>证据</dt>
-            <dd id="docEvidence" class="doc-text evidence"></dd>
-            <dt>未验证的猜想</dt>
-            <dd><textarea id="docHypotheses" class="doc-input" rows="2" spellcheck="false" placeholder="尚未验证的判断"></textarea></dd>
-          </dl>
-        </div>
       </div>
     </section>
 
@@ -129,6 +115,34 @@
     <div id="paletteTabs" class="palette-tabs" role="tablist" aria-label="命令分组" hidden></div>
     <div id="paletteList" class="palette-list" role="listbox" aria-label="命令"></div>
     <div id="paletteFoot" class="palette-foot"></div>
+  </div>
+</div>
+
+<div id="docLayer" class="layer" hidden>
+  <div class="sheet narrow" role="dialog" aria-modal="true" aria-labelledby="docTitle">
+    <div class="sheet-head">
+      <h2 id="docTitle">状态文档</h2>
+      <button id="btnCloseDoc" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body">
+      <p class="note">计划之外，模型逐项续接上下文时读的那份状态备份。修改即时保存到本任务。</p>
+      <dl class="doc">
+        <dt>原始任务</dt>
+        <dd id="docOriginal" class="doc-text"></dd>
+        <dt>完成标准</dt>
+        <dd><textarea id="docCriteria" class="doc-input" rows="2" spellcheck="false" placeholder="达到什么条件算做完"></textarea></dd>
+        <dt>当前状态</dt>
+        <dd><textarea id="docStatus" class="doc-input" rows="2" spellcheck="false" placeholder="正在做什么 / 下一步 / 阻塞项"></textarea></dd>
+        <dt>证据</dt>
+        <dd id="docEvidence" class="doc-text evidence"></dd>
+        <dt>未验证的猜想</dt>
+        <dd><textarea id="docHypotheses" class="doc-input" rows="2" spellcheck="false" placeholder="尚未验证的判断"></textarea></dd>
+      </dl>
+    </div>
+    <div class="sheet-foot">
+      <div class="grow"></div>
+      <button id="btnDocClose2" class="primary" type="button">完成</button>
+    </div>
   </div>
 </div>
 
@@ -340,6 +354,7 @@
         <div><kbd>/</kbd><span>菜单与侧栏内进入搜索</span></div>
         <div><kbd>a</kbd><span>进度面板内新增 TODO</span></div>
         <div><kbd>e</kbd><span>进度面板内编辑当前项</span></div>
+        <div><kbd>Ctrl K</kbd><kbd>D</kbd><span>打开状态文档</span></div>
         <div><kbd>g G</kbd><span>列表中跳到首 / 尾</span></div>
         <div><kbd>x</kbd><span>侧栏内删除当前任务</span></div>
       </div>

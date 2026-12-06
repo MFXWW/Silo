@@ -110,8 +110,8 @@
       );
     }
     const seg = $('#segMaterial');
-    if (material) {
-      $$('button', material).forEach((b) =>
+    if (seg) {
+      $$('button', seg).forEach((b) =>
         b.setAttribute('aria-checked', String(b.dataset.value === state.material))
       );
     }
@@ -488,7 +488,7 @@
     if (overlayOpen()) return false;
     const el = document.activeElement;
     if (!el || el === document.body || el === document.documentElement) return true;
-    if (el.closest('#sidebar, #progress, #settingsLayer, #helpLayer, #paletteLayer')) return false;
+    if (el.closest('#sidebar, #progress, #docLayer, #settingsLayer, #helpLayer, #paletteLayer')) return false;
     if (el.matches('input, textarea, select, [contenteditable="true"]')) return el.id === 'input';
     return !!el.closest('#thread, #stage');
   }
@@ -637,15 +637,39 @@
 
   function hasPlanContent(session) {
     if (!session) return false;
-    if ((session.plan || []).length) return true;
-    const p = session.progress || {};
-    return !!(p.originalTask && (p.criteria || p.status || p.hypotheses));
+    // 状态文档已搬到 Ctrl+K 浮层，不再撑开面板
+    return (session.plan || []).length > 0;
+  }
+
+  function docOpen() {
+    return !$('#docLayer').hidden;
+  }
+
+  function openDocSheet() {
+    const session = activeSession();
+    if (!session) {
+      toast('还没有任务');
+      return;
+    }
+    ensurePlan(session);
+    syncOriginalTask(session);
+    renderDoc(session);
+    closeAttachMenu({ restoreFocus: false });
+    $('#docLayer').hidden = false;
+    $('#docCriteria').focus();
+  }
+
+  function closeDocSheet({ restoreFocus = true } = {}) {
+    const layer = $('#docLayer');
+    if (layer.hidden) return;
+    layer.hidden = true;
+    if (restoreFocus) focusInput();
   }
 
   function renderProgress() {
     const box = $('#progress');
     const session = activeSession();
-    // 轻任务不占版面：只有存在计划/状态文档，或用户主动展开时才显示
+    // 轻任务不占版面：只有存在计划，或用户主动展开时才显示
     if (!session || (!hasPlanContent(session) && !state.planOpen)) {
       box.hidden = true;
       return;
@@ -658,8 +682,8 @@
     $('#progressBody').hidden = !state.planOpen;
     if (state.planOpen) {
       renderTodos(session);
-      renderDoc(session);
     }
+    if (docOpen()) renderDoc(session);
   }
 
   function renderTodos(session) {
@@ -1229,7 +1253,7 @@
       sbox.hidden = false;
       sbox.innerHTML = sourcesHtml(m.sources);
     }
-    if (state.planOpen) renderDoc(activeSession());
+    if (docOpen()) renderDoc(activeSession());
     if (stick) scrollToBottom(false);
     updateToBottom();
   }
@@ -1308,7 +1332,7 @@
           const s = state.sessions.find((c) => c.id === run.sessionId);
           if (s) {
             s.progress = { ...s.progress, ...event.progress };
-            if (state.planOpen) renderDoc(s);
+            if (docOpen()) renderDoc(s);
           }
         }
         break;
@@ -1917,7 +1941,8 @@
         label: '面板',
         items: [
           { id: 'sidebar', key: 'b', label: '任务侧栏', hint: 'Ctrl B', run: () => toggleSidebar() },
-          { id: 'progress', key: 'p', label: '进度面板（TODO + 状态文档）', hint: '', run: () => toggleProgress() },
+          { id: 'progress', key: 'p', label: '进度面板（TODO）', hint: '', run: () => toggleProgress() },
+          { id: 'doc', key: 'd', label: '状态文档', hint: '', run: () => openDocSheet() },
         ],
       },
       {
@@ -2015,7 +2040,7 @@
       const it = byId.get(id);
       if (it && !out.includes(it)) out.push(it);
     }
-    for (const id of ['progress', 'new', 'web', 'settings', 'export', 'help']) {
+    for (const id of ['progress', 'doc', 'new', 'web', 'settings', 'export', 'help']) {
       const it = byId.get(id);
       if (it && !out.includes(it)) out.push(it);
     }
@@ -2577,6 +2602,7 @@
   function overlayOpen() {
     return (
       !$('#paletteLayer').hidden ||
+      !$('#docLayer').hidden ||
       !$('#settingsLayer').hidden ||
       !$('#helpLayer').hidden ||
       !$('#attachMenu').hidden ||
@@ -2646,7 +2672,7 @@
   }
 
   function activeLayer() {
-    for (const id of ['#paletteLayer', '#settingsLayer', '#helpLayer']) {
+    for (const id of ['#paletteLayer', '#docLayer', '#settingsLayer', '#helpLayer']) {
       const el = $(id);
       if (!el.hidden) return el;
     }
@@ -2720,6 +2746,11 @@
         if (!$('#imgViewer').hidden) {
           e.preventDefault();
           closeImageViewer();
+          return;
+        }
+        if (!$('#docLayer').hidden) {
+          e.preventDefault();
+          closeDocSheet();
           return;
         }
         if (!$('#settingsLayer').hidden) {
@@ -3164,6 +3195,13 @@
     });
     $('#paletteLayer').addEventListener('mousedown', (e) => {
       if (e.target.id === 'paletteLayer') closeMenu();
+    });
+
+    // 状态文档浮层（Ctrl+K → D）
+    $('#btnCloseDoc').addEventListener('click', () => closeDocSheet());
+    $('#btnDocClose2').addEventListener('click', () => closeDocSheet());
+    $('#docLayer').addEventListener('mousedown', (e) => {
+      if (e.target.id === 'docLayer') closeDocSheet();
     });
 
     // 进度面板
