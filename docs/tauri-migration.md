@@ -99,8 +99,8 @@ src-tauri/
 │  ├─ store/             sessions.json 原子写、图片落盘、gc
 │  ├─ provider.rs        SSE 流、取消、首字前重试
 │  ├─ agent/
-│  │  ├─ engine.rs       任务分级、轻任务
-│  │  ├─ task.rs         重任务单循环
+│  │  ├─ engine.rs       开工前工具规划、统一入口
+│  │  ├─ task.rs         统一任务循环（有计划时逐项重置上下文）
 │  │  ├─ state.rs        状态文档 + JSONL 审计
 │  │  ├─ prompt.rs
 │  │  ├─ policy.rs
@@ -135,7 +135,7 @@ P0 必须第一个做：它是唯一在验证中失败的项。
 | --- | --- | --- |
 | [main.js](../src/main/main.js) `BrowserWindow` | `tauri.conf.json` + `window.rs` | `decorations: false` + 自绘 |
 | `protocol.handle('silo-img')` | `register_uri_scheme_protocol` | Windows 上 URL 变成 `http://silo-img.localhost/` |
-| [preload.js](../src/main/preload.js) + [ipc.js](../src/main/ipc.js) | 16 个 `#[tauri::command]` | 渲染层只加约 40 行 invoke 适配 |
+| [preload.js](../src/main/preload.js) + [ipc.js](../src/main/ipc.js) | 21 个 `#[tauri::command]` | 渲染层只加约 40 行 invoke 适配 |
 | [secret.js](../src/main/secret.js) `safeStorage` | `CryptProtectData` | Electron 的 `v10` 密文可读，做一次性迁移 |
 | [store.js](../src/main/store.js) | `store/` | 保留同样的限长与归一化规则 |
 | [provider.js](../src/agent/provider.js) | `reqwest` + `tokio::select!` | `AbortSignal.any` → `CancellationToken` |
@@ -145,14 +145,14 @@ P0 必须第一个做：它是唯一在验证中失败的项。
 
 ### 接口对照
 
-`window.silo` 的 16 个方法一一对应 command，命名保持不变，渲染层通过一层薄适配调用：
+`window.silo` 的方法一一对应 command，命名保持不变，渲染层通过一层薄适配调用：
 
 | 方法 | command |
 | --- | --- |
 | `config.get()` / `config.set(patch)` | `config_get` / `config_set` |
 | `sessions.list()` / `sessions.save(s)` | `sessions_list` / `sessions_save` |
 | `images.upload(dataUrl)` / `images.dataUrl(id)` | `images_upload` / `images_data` |
-| `agent.start(m, o)` / `agent.cancel(id)` / `agent.approve(...)` | `agent_start` / `agent_cancel` / `agent_approve` |
+| `agent.start(m, o)` / `agent.resume(m, o)` / `agent.cancel(id)` / `agent.approve(...)` | `agent_start` / `agent_resume` / `agent_cancel` / `agent_approve` |
 | `agent.onEvent(cb)` | Tauri event `agent-event` |
 | `title.generate(m)` | `title_generate` |
 | `search.test(q)` | `search_test` |
@@ -222,7 +222,7 @@ strip = true
 ## 8. 不做的事
 
 - 不把渲染层迁到 React / Vue：3k 行原生 DOM 已经能跑，重写只会引入回归。
-- 不用 `withGlobalTauri` 直接裸调 `invoke`：写一层薄适配更好维护。
+- 不在业务代码里直接用 `withGlobalTauri` 裸调 `invoke`：写一层薄适配更好维护。配置保留 `withGlobalTauri: true` 供这层适配（`tauri-bridge.js`）使用。
 - 不承诺内存下降：实测没有。
 - 不用 Node SEA / Bun sidecar 作为后端：单文件 70–90 MB，等于白折腾。
 
@@ -263,7 +263,7 @@ strip = true
 - **协议**：`http://silo-img.localhost/images/<id>` 可被 `<img>` 加载；非法 id 返回 404，`is_image_id` 挡路径穿越。
 - **接口**：`sessions.save/list`、`images.upload/dataUrl`、`config.get`、`agent.onEvent` 全部往返正常。
 - **Agent 协议**（mock）：`run-start → model → phase → status → step → step-delta → sources → phase → delta → usage → done`，与 Electron 版一致。
-- **重任务**：`cargo test` 里用本地假 SSE 端点跑完整循环 —— 计划生成、`terminal` 人工审批放行、工作区写入、`todo` 勾选、`deliver`、答案流出、JSONL 审计落盘。
+- **任务循环**：`cargo test` 里用本地假 SSE 端点跑完整循环 —— 开工前工具规划被跳过（测试直传 `ToolPlan`）、`todo` 建计划、`terminal` 人工审批放行、工作区写入、`todo` 勾选、`deliver`、答案流出、JSONL 审计落盘。
 - **Electron 回归**：`npm test` 15 项全过，渲染层改动未影响旧外壳。
 
 ### 已知差距
@@ -277,7 +277,7 @@ strip = true
 ```powershell
 # 测试（不联网、不需要 Key）
 cd src-tauri; cargo test
-npm test                       # 与 cargo test 相同（Rust 单测 + 重任务冒烟）
+npm test                       # 与 cargo test 相同（Rust 单测 + agent 冒烟）
 
 # 打包（免安装便携版）
 npm run build                  # → release\Silo-2.0.0-win-x64\ 及同名 zip
@@ -290,7 +290,7 @@ npm run build                  # → release\Silo-2.0.0-win-x64\ 及同名 zip
 Node 后端（`src/main`、`src/agent`）与 Electron 相关工具（`tools/build.js`、`tools/shot.js`、`tools/smoke-task.js`、`tools/silo-config.js`）已删除，`package.json` 只保留 `@tauri-apps/cli`。
 
 - **配置入口**：改为 Rust 内置 CLI `Silo.exe --config ...`（`show / path / set / key / clear-key / reset`），`configure-silo.bat` 与 `tools/config-menu.ps1` 都转发到它，不再依赖 Node。
-- **自检**：`cargo test`（5 项，含 mock 协议与重任务冒烟）；原 `npm test` 指向同一套测试。
+- **自检**：`cargo test`（含 mock 协议与 agent 冒烟）；原 `npm test` 指向同一套测试。
 - **入口脚本**：`start-silo.vbs` 优先启动 `Silo.exe`（便携）或 `src-tauri\target\release\silo.exe`（开发）；`build.bat` 走 `npx tauri build --no-bundle`，再由 `tools/package-portable.ps1` 生成 `release\Silo-<版本>-win-x64\` 与同名 zip（不再生成 NSIS 安装包）。
 - **渲染层简化**：去掉 Electron 分支（`window.__TAURI__` 三元、`silo-img:` 协议、`html:not([data-tauri])` 规则），图片固定走 `http://silo-img.localhost`。
 - **`bench/`**：针对已删除的 Node 后端，保留作计量方法参考，不再可直接运行。

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<meta name="color-scheme" content="light dark">
+<title>sui · keyboard-first UI kit</title>
+<link rel="stylesheet" href="../sui.tokens.css">
+<link rel="stylesheet" href="../sui.css">
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<header class="demo-head">
+  <div>
+    <h1>sui · 键盘优先组件库</h1>
+    <p>Tab / Shift+Tab 换区 · 方向键组内移动 · Space 选择 · Enter 执行 · Esc 关闭 · 字母键跳转</p>
+  </div>
+  <div class="demo-actions">
+    <span class="demo-kb" id="kbBadge">键盘模式：否</span>
+    <button class="sui-btn" id="btnTheme" type="button">切换主题</button>
+  </div>
+</header>
+
+<main class="demo-grid">
+  <section class="demo-card">
+    <h2>Toolbar</h2>
+    <p class="demo-hint">Tab 进入整组，←→ 移动，Space / Enter 激活</p>
+    <div id="demoToolbar"></div>
+  </section>
+
+  <section class="demo-card">
+    <h2>Listbox</h2>
+    <p class="demo-hint">↑↓ 移动 · Space 选择 · 多选：Shift+↑↓ 范围 · Ctrl+A 全选</p>
+    <div class="demo-row">
+      <div>
+        <ul id="demoList" style="width:180px"></ul>
+        <p class="demo-out" id="demoListOut">单选：—</p>
+      </div>
+      <div>
+        <ul id="demoMulti" style="width:180px" aria-multiselectable="true"></ul>
+        <p class="demo-out" id="demoMultiOut">多选：—</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="demo-card">
+    <h2>ControlGroup</h2>
+    <p class="demo-hint">上下依次排版 · ↑↓ 移动并选中 · Home / End 首尾 · Tab 整组进出</p>
+    <div class="demo-row">
+      <div style="width:190px">
+        <div class="sui-group" id="demoGroup" aria-label="快速操作"></div>
+      </div>
+      <div style="width:190px">
+        <div class="sui-group" id="demoGroupMulti" aria-label="多选视图"></div>
+      </div>
+    </div>
+    <p class="demo-out" id="demoGroupOut">选中：—</p>
+  </section>
+
+  <section class="demo-card">
+    <h2>Menubar</h2>
+    <p class="demo-hint">←→ 换菜单 · ↓/Enter/Space 展开 · ↑↓ 选项 · → 子菜单 · Esc 逐层关闭</p>
+    <div id="demoMenubar"></div>
+    <div id="demoMenus"></div>
+  </section>
+
+  <section class="demo-card">
+    <h2>Tabs</h2>
+    <p class="demo-hint">←→ 切换（自动激活）· Home / End 首尾</p>
+    <div id="demoTabs"></div>
+    <div id="demoTabPanels"></div>
+  </section>
+
+  <section class="demo-card">
+    <h2>Tree</h2>
+    <p class="demo-hint">↑↓ 移动 · → 展开 / 进子级 · ← 折叠 / 回父级 · Space 展开 · Enter 激活</p>
+    <div id="demoTreeHost"></div>
+  </section>
+
+  <section class="demo-card" style="grid-column: span 2;">
+    <h2>DataGrid</h2>
+    <p class="demo-hint">方向键移动 · Shift+方向键选行 · Space 切行 · Enter/F2 编辑 · Tab 逐单元格</p>
+    <div id="demoGridHost" style="overflow:auto; max-height:220px;"></div>
+  </section>
+
+  <section class="demo-card">
+    <h2>Dialog</h2>
+    <p class="demo-hint">打开后 Tab / Shift+Tab 在框内循环 · Esc 关闭 · Enter 触发默认按钮</p>
+    <button class="sui-btn sui-btn--primary" id="btnDialog" type="button">打开对话框</button>
+  </section>
+
+  <section class="demo-card">
+    <h2>Combobox</h2>
+    <p class="demo-hint">输入过滤 · ↓ 打开 · ↑↓ 高亮 · Enter 选中 · Esc 关闭 · Tab 接受</p>
+    <div id="demoComboHost" style="width:260px"></div>
+    <p class="demo-out" id="demoComboOut">选中：—</p>
+  </section>
+
+  <section class="demo-card">
+    <h2>Checkbox / Switch / Radio</h2>
+    <p class="demo-hint">Space 或 Enter 切换 · Radio 组内方向键直接选择</p>
+    <div class="demo-stack" id="demoControls"></div>
+  </section>
+
+  <section class="demo-card">
+    <h2>Slider</h2>
+    <p class="demo-hint">←→↑↓ 步进 · PgUp/PgDn 大步 · Home / End 极值 · Shift ×10</p>
+    <div id="demoSliderHost"></div>
+    <p class="demo-out" id="demoSliderOut">值：—</p>
+  </section>
+
+  <section class="demo-card">
+    <h2>Accordion</h2>
+    <p class="demo-hint">↑↓ 在标题间移动 · Space / Enter 展开收起（single 模式）</p>
+    <div id="demoAccordionHost"></div>
+  </section>
+
+  <section class="demo-card">
+    <h2>Splitter</h2>
+    <p class="demo-hint">聚焦分隔条后 ←→ 调整 · Home / End 到极值 · Shift ×4</p>
+    <div class="demo-split" id="demoSplitHost"></div>
+  </section>
+
+  <section class="demo-card">
+    <h2>Command Palette</h2>
+    <p class="demo-hint">Ctrl+K 呼出 · ↑↓ 选择 · Enter 执行 · Esc 关闭</p>
+    <button class="sui-btn" id="btnPalette" type="button">打开命令面板 <kbd>Ctrl K</kbd></button>
+  </section>
+
+  <section class="demo-card">
+    <h2>Toast / Live region</h2>
+    <p class="demo-hint">toast 用 role=status，announce 走 aria-live</p>
+    <div class="demo-row">
+      <button class="sui-btn" id="btnToast" type="button">弹一个 toast</button>
+      <button class="sui-btn" id="btnAnnounce" type="button">播报给读屏</button>
+    </div>
+  </section>
+</main>
+
+<div class="demo-log" id="demoLog" aria-live="off"></div>
+
+<script src="../dist/sui.js"></script>
+<script src="demo.js"></script>
+</body>
+</html>

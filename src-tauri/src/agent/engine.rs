@@ -11,14 +11,16 @@ use crate::util::{chunks_of, now_ms};
 
 use super::events::t;
 use super::prompt::{
-    answer_prompt, build_system_prompt, fetch_page_tool, helper_model, plan_queries, prepare_prompt,
-    tool_title, web_search_tool,
+    answer_prompt, build_system_prompt, fetch_page_tool, helper_model, normalize_tool_plan,
+    plan_queries, plan_tools, prepare_prompt, tool_title, web_search_tool, ToolPlan,
 };
 use super::tools::{registry::Registry, Outcome};
+use super::{has_tool_markup, parse_tool_markup, strip_tool_markup};
 
 const MAX_PREPARE_ROUNDS: usize = 5;
 const MAX_IMAGES: usize = 6;
 const MAX_IMAGE_CHARS: usize = 4 * 1024 * 1024;
+const MAX_REASONING_CHARS: usize = 30_000;
 
 pub type Emit<'a> = super::Emit<'a>;
 
@@ -47,8 +49,11 @@ fn resolve_image_ref(value: &str) -> String {
     store::read_image_data_url(value.trim())
 }
 
-/// 把带图片的消息转换成 OpenAI 兼容的多模态 content 数组
-fn to_api_message(m: &Value) -> Value {
+/// DeepSeek thinking 模式 + tools 时，历史 assistant 消息必须带非空 reasoning_content；
+/// 旧数据没有存 CoT 时用占位符，空字符串会被 API 拒绝。
+const REASONING_PLACEHOLDER: &str = "(prior reasoning unavailable)";
+
+fn build_api_message(m: &Value, with_reasoning: bool) -> Value {
     let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
     let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
     let images: Vec<&str> = m
@@ -56,17 +61,41 @@ fn to_api_message(m: &Value) -> Value {
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|i| i.as_str()).collect())
         .unwrap_or_default();
-    if images.is_empty() {
-        return json!({ "role": role, "content": content });
+    let mut msg = if images.is_empty() {
+        json!({ "role": role, "content": content })
+    } else {
+        let mut parts: Vec<Value> = Vec::new();
+        if !content.is_empty() {
+            parts.push(json!({ "type": "text", "text": content }));
+        }
+        for url in images {
+            parts.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+        }
+        json!({ "role": role, "content": parts })
+    };
+    if with_reasoning && role == "assistant" {
+        let reasoning = m
+            .get("reasoning")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        msg["reasoning_content"] = json!(if reasoning.is_empty() {
+            REASONING_PLACEHOLDER
+        } else {
+            reasoning
+        });
     }
-    let mut parts: Vec<Value> = Vec::new();
-    if !content.is_empty() {
-        parts.push(json!({ "type": "text", "text": content }));
-    }
-    for url in images {
-        parts.push(json!({ "type": "image_url", "image_url": { "url": url } }));
-    }
-    json!({ "role": role, "content": parts })
+    msg
+}
+
+/// 把带图片的消息转换成 OpenAI 兼容的多模态 content 数组
+pub(crate) fn to_api_message(m: &Value) -> Value {
+    build_api_message(m, false)
+}
+
+/// 请求带 tools 时使用：为历史 assistant 消息补上 reasoning_content
+pub(crate) fn to_api_message_with_reasoning(m: &Value) -> Value {
+    build_api_message(m, true)
 }
 
 fn parse_tool_args(raw: &str) -> Value {
@@ -189,7 +218,7 @@ where
 /* ---------------- 来源与检索上下文 ---------------- */
 
 /// 合并来源并按全局顺序重新编号
-fn merge_source_refs(all: &mut Vec<Value>, incoming: &[Value]) -> Vec<Value> {
+pub(crate) fn merge_source_refs(all: &mut Vec<Value>, incoming: &[Value]) -> Vec<Value> {
     let mut added = Vec::new();
     for src in incoming {
         let url = match src.get("url").and_then(|v| v.as_str()) {
@@ -213,7 +242,7 @@ fn merge_source_refs(all: &mut Vec<Value>, incoming: &[Value]) -> Vec<Value> {
     added
 }
 
-fn build_search_context(label: &str, added: &[Value]) -> String {
+pub(crate) fn build_search_context(label: &str, added: &[Value]) -> String {
     if added.is_empty() {
         return format!("【联网搜索】关键词：{}\n没有新的结果（与已有资料重复）。", label);
     }
@@ -250,8 +279,9 @@ fn build_search_context(label: &str, added: &[Value]) -> String {
 
 /* ---------------- 工具执行 ---------------- */
 
-async fn execute_tool(
-    call: &ToolCall,
+pub(crate) async fn execute_tool(
+    name: &str,
+    args: &Value,
     cfg: &Config,
     cancel: &Cancel,
     all_sources: &mut Vec<Value>,
@@ -259,7 +289,7 @@ async fn execute_tool(
     step_id: &str,
 ) -> Outcome {
     let registry = Registry::empty();
-    if let Some(tool) = registry.get(&call.name) {
+    if let Some(tool) = registry.get(name) {
         if super::policy::requires_approval(&tool.risk) {
             emit(json!({
                 "type": t::APPROVAL_REQUEST,
@@ -274,8 +304,7 @@ async fn execute_tool(
         }
     }
 
-    let args = &call.args;
-    if call.name == "web_search" {
+    if name == "web_search" {
         let query = args
             .get("query")
             .and_then(|v| v.as_str())
@@ -308,7 +337,7 @@ async fn execute_tool(
         };
     }
 
-    if call.name == "fetch_page" {
+    if name == "fetch_page" {
         let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Outcome::err("URL 无效", "错误：需要 http/https 网页地址。");
@@ -329,7 +358,7 @@ async fn execute_tool(
         );
     }
 
-    Outcome::err("未知工具", format!("错误：未知工具 {}", call.name))
+    Outcome::err("未知工具", format!("错误：未知工具 {}", name))
 }
 
 fn add_usage(usage: &mut Value, u: Option<&Value>) {
@@ -467,6 +496,7 @@ async fn flush_answer(emit: Emit<'_>, cancel: &Cancel, text: &str) -> bool {
     true
 }
 
+/// 不支持原生工具协议的模型（如 reasoner）走这一条：纯文本回答 + 内置检索兜底
 pub async fn run_agent(
     cfg: &Config,
     history: &[Value],
@@ -520,6 +550,7 @@ pub async fn run_agent(
     }
 
     let mut answered = false;
+    let mut answer_reasoning = String::new();
 
     // 模型不支持工具调用时，用内置检索兜底
     macro_rules! builtin_search {
@@ -595,6 +626,7 @@ pub async fn run_agent(
             payload["tools"] = Value::Array(tools.clone());
             payload["tool_choice"] = json!("auto");
         }
+        chat_cfg.apply_thinking(&mut payload);
 
         // 兜底压缩：只有估算上下文真的超过阈值才改写历史
         if !extras.is_empty() && over_threshold(&messages, cfg) {
@@ -611,7 +643,7 @@ pub async fn run_agent(
             }
         }
 
-        let result = {
+        let mut result = {
             let mut on_reasoning = |text: &str| {
                 let cur = think.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let next = format!("{}{}", cur, text);
@@ -658,6 +690,29 @@ pub async fn run_agent(
 
         add_usage(&mut usage, result.usage.as_ref());
 
+        // 有些模型会把工具调用写成 DSML 标记文本而不是 tool_calls：能解析就还原成真实调用
+        if has_tool_markup(&result.content) {
+            let parsed = parse_tool_markup(&result.content);
+            result.content = strip_tool_markup(&result.content);
+            if result.tool_calls.is_empty() && !parsed.is_empty() {
+                let base = now_ms();
+                result.tool_calls = parsed
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (name, args))| ToolCall {
+                        id: format!("dsml_{}_{}", base, i),
+                        raw: args.to_string(),
+                        name,
+                        args,
+                    })
+                    .collect();
+            }
+            if result.content.trim().is_empty() && result.tool_calls.is_empty() {
+                result.content =
+                    "模型没有给出文字结论（只返回了工具标记）；请重试或把要求说得更具体。".to_string();
+            }
+        }
+
         if !result.content.is_empty() && !result.tool_calls.is_empty() {
             // 与工具调用同一轮的正文属于过程性说明，归入思考段
             let cur = think.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -672,6 +727,7 @@ pub async fn run_agent(
         update_step(emit, &mut think, json!({ "state": "done" }));
 
         if result.tool_calls.is_empty() {
+            answer_reasoning = result.reasoning.clone();
             if flush_answer(emit, cancel, &result.content).await {
                 answered = true;
             }
@@ -692,11 +748,14 @@ pub async fn run_agent(
                 })
             })
             .collect();
-        let assistant = json!({
+        let mut assistant = json!({
             "role": "assistant",
             "content": result.content,
             "tool_calls": calls,
         });
+        if !result.reasoning.trim().is_empty() {
+            assistant["reasoning_content"] = json!(result.reasoning);
+        }
         messages.push(assistant.clone());
         extras.push(assistant);
 
@@ -713,7 +772,8 @@ pub async fn run_agent(
             );
             let mut step = step;
             let out = execute_tool(
-                call,
+                &call.name,
+                &call.args,
                 cfg,
                 cancel,
                 &mut all_sources,
@@ -743,8 +803,7 @@ pub async fn run_agent(
 
         let mut think = make_step(emit, &seq, "think", Map::from_iter([("text".to_string(), json!(""))]));
         emit(json!({ "type": t::STATUS, "text": "整理答案…" }));
-        let mut switched = false;
-        let payload = json!({
+        let mut payload = json!({
             "model": model,
             "messages": answer_messages,
             "stream": true,
@@ -752,6 +811,7 @@ pub async fn run_agent(
             "temperature": cfg.temperature,
             "max_tokens": cfg.max_tokens,
         });
+        chat_cfg.apply_thinking(&mut payload);
 
         let result = {
             let mut on_reasoning = |text: &str| {
@@ -760,27 +820,28 @@ pub async fn run_agent(
                 think["text"] = json!(next);
                 emit(json!({ "type": t::STEP_DELTA, "id": think.get("id").and_then(|v| v.as_str()).unwrap_or(""), "text": text }));
             };
-            let mut on_content = |text: &str| {
-                if !switched {
-                    switched = true;
-                    emit(json!({ "type": t::PHASE, "phase": "answer" }));
-                    emit(json!({ "type": t::STATUS, "text": "" }));
-                }
-                emit(json!({ "type": t::DELTA, "text": text }));
-            };
+            // 先缓冲正文：若模型把 DSML 工具标记写进正文，可在展示前清掉
+            let mut on_content = |_: &str| {};
             run_round(&chat_cfg, &payload, cancel, &mut on_reasoning, &mut on_content).await?
         };
         add_usage(&mut usage, result.usage.as_ref());
-        if !switched {
-            update_step(emit, &mut think, json!({ "state": "done" }));
-            flush_answer(emit, cancel, &result.content).await;
+        update_step(emit, &mut think, json!({ "state": "done" }));
+        answer_reasoning = result.reasoning.clone();
+        let answer = if has_tool_markup(&result.content) {
+            let cleaned = strip_tool_markup(&result.content);
+            if cleaned.trim().is_empty() {
+                "模型没有给出文字结论（只返回了工具标记）；请重试或把要求说得更具体。".to_string()
+            } else {
+                cleaned
+            }
         } else {
-            update_step(emit, &mut think, json!({ "state": "done" }));
-        }
+            result.content
+        };
+        flush_answer(emit, cancel, &answer).await;
     }
 
     emit(json!({ "type": t::USAGE, "usage": usage }));
-    emit(json!({ "type": t::DONE }));
+    emit(json!({ "type": t::DONE, "reasoning": answer_reasoning }));
     Ok(())
 }
 
@@ -812,7 +873,20 @@ pub fn normalize_history(raw: &Value) -> Vec<Value> {
             if text.trim().is_empty() && images.is_empty() {
                 continue;
             }
-            history.push(json!({ "role": role, "content": text, "images": images }));
+            let mut item = json!({ "role": role, "content": text, "images": images });
+            if role == "assistant" {
+                let reasoning: String = m
+                    .get("reasoning")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .chars()
+                    .take(MAX_REASONING_CHARS)
+                    .collect();
+                if !reasoning.trim().is_empty() {
+                    item["reasoning"] = json!(reasoning);
+                }
+            }
+            history.push(item);
         }
     }
     history
@@ -825,25 +899,34 @@ pub struct RunContext<'a> {
     pub session_id: String,
     pub plan: Vec<Value>,
     pub progress: Value,
-    pub mode: Option<String>,
+    /// 前端回传的已有工具规划；续跑时直接复用，不重复问模型
+    pub tool_plan: Option<Value>,
+    /// Some("continue") 从当前项继续；Some("replan") 归档旧计划后重新规划
+    pub resume: Option<String>,
     pub approve: Option<&'a crate::approval::Approver>,
 }
 
-/// 重任务的判据必须是可观测的（写入、多步、跨来源聚合、明确要求先规划）
-fn is_heavy_task(text: &str, plan: &[Value]) -> bool {
-    if !plan.is_empty() {
-        return true;
+/// 支持原生工具调用的模型才走统一任务循环；reasoner 类模型退回纯文本 + 内置检索
+fn supports_native_tools(model: &str) -> bool {
+    !model.to_lowercase().contains("reasoner")
+}
+
+/// 有图片时切换到视觉模型，供任务循环复用
+fn chat_config(cfg: &Config, history: &[Value]) -> Config {
+    let has_images = history.iter().any(|m| {
+        m.get("images")
+            .and_then(|v| v.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false)
+    });
+    let mut chat = cfg.clone();
+    if has_images && !cfg.vision_model.is_empty() {
+        chat.model = cfg.vision_model.clone();
     }
-    if text.chars().count() > 60 {
-        return true;
+    if has_images && !cfg.vision_base_url.is_empty() {
+        chat.base_url = cfg.vision_base_url.clone();
     }
-    let lower = text.to_lowercase();
-    const WORDS: [&str; 22] = [
-        "修改", "创建", "新建", "写入", "删除", "重命名", "重构", "实现", "修复", "安装", "运行",
-        "执行", "脚本", "文件", "目录", "代码", "测试", "部署", "build", "install", "run", "edit",
-    ];
-    const MORE: [&str; 6] = ["write", "create", "delete", "fix", "refactor", "test"];
-    WORDS.iter().chain(MORE.iter()).any(|w| lower.contains(w))
+    chat
 }
 
 pub async fn run(ctx: RunContext<'_>, cancel: &Cancel, emit: Emit<'_>) {
@@ -876,51 +959,86 @@ pub async fn run(ctx: RunContext<'_>, cancel: &Cancel, emit: Emit<'_>) {
         .unwrap_or("")
         .to_string();
 
-    // 可覆盖：用户说「直接做」降级为轻，「先规划」升级为重
-    let forced_light = ["直接做", "别规划", "不用规划", "直接执行"].iter().any(|k| text.contains(k))
-        && ctx.plan.is_empty();
-    let forced_heavy = ctx.mode.as_deref() == Some("heavy")
-        || ["先规划", "先列计划", "先做计划"].iter().any(|k| text.contains(k));
+    let session_id = if ctx.session_id.is_empty() { "task".to_string() } else { ctx.session_id.clone() };
+    let mut ctx = ctx;
+    let resume_continue = ctx.resume.as_deref() == Some("continue");
+    let resume_replan = ctx.resume.as_deref() == Some("replan");
+    if resume_replan {
+        if !ctx.plan.is_empty() {
+            // 归档旧计划到 JSONL，便于事后对照
+            super::state::append_log(&session_id, &json!({ "kind": "plan-archived", "plan": &ctx.plan }));
+        }
+        ctx.plan.clear();
+    }
 
-    if !forced_light && (forced_heavy || is_heavy_task(&text, &ctx.plan)) {
-        let session_id = if ctx.session_id.is_empty() { "task".to_string() } else { ctx.session_id.clone() };
-        let result = super::task::run_task(
+    // 开工前只调用一次模型：判断需要哪些工具、是否需要 todo；结果随 session 保存
+    let decision: ToolPlan = if resume_continue && ctx.tool_plan.is_some() {
+        normalize_tool_plan(ctx.tool_plan.as_ref(), cfg.terminal_enabled, ctx.web_search)
+    } else {
+        emit(json!({ "type": t::STATUS, "text": "判断所需工具…" }));
+        match plan_tools(&cfg, &list, ctx.web_search, cancel).await {
+            Ok(p) => p,
+            Err(e) if e.is_cancelled() => {
+                emit(json!({ "type": t::DONE, "aborted": true }));
+                return;
+            }
+            Err(e) => {
+                crate::logger::log(&format!("[agent] 工具规划失败：{}", e.friendly()));
+                super::prompt::fallback_tool_plan(cfg.terminal_enabled, ctx.web_search)
+            }
+        }
+    };
+    if resume_continue {
+        emit(json!({ "type": t::STATUS, "text": "从当前项继续…" }));
+    } else if resume_replan {
+        emit(json!({ "type": t::STATUS, "text": "重新规划…" }));
+    }
+    emit(json!({
+        "type": t::TOOLS,
+        "tools": decision.tools,
+        "todo": decision.todo,
+        "reason": decision.reason,
+        "at": decision.at,
+    }));
+    super::state::append_log(
+        &session_id,
+        &json!({
+            "kind": "tools",
+            "tools": &decision.tools,
+            "todo": decision.todo,
+            "reason": &decision.reason,
+        }),
+    );
+
+    let result = if supports_native_tools(&cfg.model) {
+        let chat = chat_config(&cfg, &list);
+        super::task::run_task(
             &cfg,
+            &chat,
             &session_id,
             &text,
+            &list,
             ctx.plan,
             ctx.progress,
+            &decision,
             cancel,
             emit,
             ctx.approve,
         )
-        .await;
-        if let Err(e) = result {
-            if e.is_cancelled() {
-                emit(json!({ "type": t::DONE, "aborted": true }));
-                return;
-            }
+        .await
+    } else {
+        let want_search = ctx.web_search && decision.has("web_search");
+        super::prompt::log_direct_run(&session_id, &text, want_search);
+        run_agent(&cfg, &list, want_search, cancel, emit).await
+    };
+
+    if let Err(e) = result {
+        if e.is_cancelled() {
+            emit(json!({ "type": t::DONE, "aborted": true }));
+        } else {
             crate::logger::log(&format!("[agent] {}", e.friendly()));
             emit(json!({ "type": t::ERROR, "message": e.friendly() }));
             emit(json!({ "type": t::DONE }));
-        }
-        return;
-    }
-
-    let session_id = if ctx.session_id.is_empty() { "task".to_string() } else { ctx.session_id.clone() };
-    let result = run_agent(&cfg, &list, ctx.web_search, cancel, emit).await;
-    match result {
-        Ok(()) => {
-            super::prompt::log_light_run(&session_id, &text, ctx.web_search);
-        }
-        Err(e) => {
-            if e.is_cancelled() {
-                emit(json!({ "type": t::DONE, "aborted": true }));
-            } else {
-                crate::logger::log(&format!("[agent] {}", e.friendly()));
-                emit(json!({ "type": t::ERROR, "message": e.friendly() }));
-                emit(json!({ "type": t::DONE }));
-            }
         }
     }
 }
@@ -1089,7 +1207,8 @@ mod tests {
             session_id: "test".into(),
             plan: Vec::new(),
             progress: serde_json::json!({}),
-            mode: None,
+            tool_plan: None,
+            resume: None,
             approve: None,
         };
         run(ctx, &cancel, &emit).await;
@@ -1102,5 +1221,43 @@ mod tests {
             assert!(list.iter().any(|s| s == kind), "缺少事件 {}", kind);
         }
         assert_eq!(list.last().map(|s| s.as_str()), Some("done"));
+    }
+
+    #[test]
+    fn reasoning_content_is_replayed_for_assistant_turns() {
+        let with = json!({ "role": "assistant", "content": "答案", "reasoning": "先算一遍" });
+        let msg = to_api_message_with_reasoning(&with);
+        assert_eq!(msg.get("reasoning_content").and_then(|v| v.as_str()), Some("先算一遍"));
+
+        // 旧数据没有 CoT 时必须给非空占位符，空字符串会被 API 拒绝
+        let without = json!({ "role": "assistant", "content": "旧答案" });
+        let msg = to_api_message_with_reasoning(&without);
+        assert_eq!(
+            msg.get("reasoning_content").and_then(|v| v.as_str()),
+            Some(REASONING_PLACEHOLDER)
+        );
+
+        // 无 tools 的请求不需要回传
+        let msg = to_api_message(&with);
+        assert!(msg.get("reasoning_content").is_none());
+        // 用户消息永远不加
+        let user = json!({ "role": "user", "content": "问题" });
+        let msg = to_api_message_with_reasoning(&user);
+        assert!(msg.get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn normalize_history_keeps_assistant_reasoning() {
+        let raw = json!([
+            { "role": "user", "content": "第一问" },
+            { "role": "assistant", "content": "第一答", "reasoning": "思考 1" },
+        ]);
+        let history = normalize_history(&raw);
+        assert_eq!(history.len(), 2);
+        assert_eq!(
+            history[1].get("reasoning").and_then(|v| v.as_str()),
+            Some("思考 1")
+        );
+        assert!(history[0].get("reasoning").is_none());
     }
 }

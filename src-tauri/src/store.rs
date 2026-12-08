@@ -52,6 +52,8 @@ pub fn normalize_plan(raw: Option<&Value>) -> Value {
             "state": state,
             "criteria": clamp_text(obj.get("criteria"), 500),
             "detail": clamp_text(obj.get("detail"), 2000),
+            "retries": obj.get("retries").and_then(|v| v.as_u64()).unwrap_or(0),
+            "skipped": obj.get("skipped").and_then(|v| v.as_bool()).unwrap_or(false),
         }));
     }
     Value::Array(out)
@@ -68,6 +70,33 @@ pub fn normalize_progress(raw: Option<&Value>) -> Value {
         "criteria": f("criteria", 2000),
         "status": f("status", 2000),
         "hypotheses": f("hypotheses", 2000),
+        "assumptions": f("assumptions", 4000),
+        "clarify": f("clarify", 4000),
+    })
+}
+
+/// 每个会话的开工前工具规划；只保留已知工具名
+pub fn normalize_tool_plan(raw: Option<&Value>) -> Value {
+    const TOOLS: [&str; 4] = ["terminal", "web_search", "fetch_page", "log_read"];
+    let obj = match raw {
+        Some(Value::Object(o)) => o,
+        _ => return Value::Null,
+    };
+    let mut tools: Vec<String> = Vec::new();
+    if let Some(arr) = obj.get("tools").and_then(|v| v.as_array()) {
+        for t in arr {
+            if let Some(s) = t.as_str() {
+                if TOOLS.contains(&s) && !tools.iter().any(|x| x == s) {
+                    tools.push(s.to_string());
+                }
+            }
+        }
+    }
+    json!({
+        "tools": tools,
+        "todo": obj.get("todo").and_then(|v| v.as_bool()).unwrap_or(false),
+        "reason": clamp_text(obj.get("reason"), 200),
+        "at": obj.get("at").and_then(|v| v.as_u64()).unwrap_or(0),
     })
 }
 
@@ -232,6 +261,7 @@ pub fn normalize_sessions(raw: &[Value]) -> Vec<Value> {
         session.insert("id".into(), json!(id));
         session.insert("plan".into(), normalize_plan(obj.get("plan")));
         session.insert("progress".into(), normalize_progress(obj.get("progress")));
+        session.insert("toolPlan".into(), normalize_tool_plan(obj.get("toolPlan")));
 
         let mut messages = Vec::new();
         for m in messages_raw.iter().take(MAX_MESSAGES) {
@@ -266,6 +296,19 @@ pub fn normalize_sessions(raw: &[Value]) -> Vec<Value> {
                 }
             } else {
                 msg.remove("images");
+                let reasoning: String = mobj
+                    .get("reasoning")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(30_000)
+                    .collect();
+                if reasoning.is_empty() {
+                    msg.remove("reasoning");
+                } else {
+                    msg.insert("reasoning".into(), json!(reasoning));
+                }
             }
             messages.push(Value::Object(msg));
         }

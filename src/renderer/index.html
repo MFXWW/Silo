@@ -10,6 +10,7 @@
 <script src="boot.js"></script>
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="vendor/katex/katex.min.css">
+<link rel="stylesheet" href="ui-kit/sui.css">
 </head>
 <body>
 <div class="flow" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i><i class="b4"></i></div>
@@ -87,6 +88,7 @@
         <textarea id="input" rows="1" placeholder="描述你的任务…" spellcheck="false" aria-label="输入"></textarea>
         <div class="composer-bar">
           <button id="btnAttach" class="chip-btn" type="button" title="添加图片、文件或联网检索（Alt+A）">附件</button>
+          <span id="allowAllBadge" class="allow-all-badge" hidden title="Allow All：写入/控制操作自动批准">Allow All</span>
           <div class="grow"></div>
           <button id="btnStop" class="stop-btn" type="button" hidden>停止</button>
           <button id="btnSend" class="send-btn" type="submit">发送</button>
@@ -137,6 +139,8 @@
         <dd id="docEvidence" class="doc-text evidence"></dd>
         <dt>未验证的猜想</dt>
         <dd><textarea id="docHypotheses" class="doc-input" rows="2" spellcheck="false" placeholder="尚未验证的判断"></textarea></dd>
+        <dt>澄清假设</dt>
+        <dd id="docAssumptions" class="doc-text"></dd>
       </dl>
     </div>
     <div class="sheet-foot">
@@ -146,16 +150,39 @@
   </div>
 </div>
 
+<div id="previewLayer" class="layer" hidden>
+  <div class="sheet wide" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+    <div class="sheet-head">
+      <h2 id="previewTitle">只读预览</h2>
+      <button id="btnClosePreview" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body">
+      <div class="preview-bar">
+        <input id="previewPath" class="preview-input" type="text" placeholder="工作区内相对路径，留空看根目录" autocomplete="off" spellcheck="false" aria-label="预览路径">
+        <button id="btnPreviewOpen" class="ghost" type="button">打开</button>
+      </div>
+      <p class="note" id="previewMeta">只读：目录、文本、Markdown、HTML、图片。不会写回文件。</p>
+      <div id="previewContent" class="preview-content"></div>
+    </div>
+    <div class="sheet-foot">
+      <div class="grow"></div>
+      <button id="btnPreviewClose2" class="primary" type="button">完成</button>
+    </div>
+  </div>
+</div>
+
 <div id="settingsLayer" class="layer" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+  <div class="sheet wide" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
     <div class="sheet-head">
       <h2 id="settingsTitle">设置</h2>
       <button id="btnCloseSettings" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
     </div>
-    <div class="sheet-body">
+    <div class="sheet-body settings-body">
+      <nav id="settingsNav" class="settings-nav" aria-label="设置分区"></nav>
+      <div id="settingsPane" class="settings-pane">
       <p class="note">设置在应用内直接生效；API Key 加密保存在本机。</p>
 
-      <section class="sec">
+      <section class="sec" id="secAppearance">
         <h3>外观</h3>
         <div class="fields">
           <div class="field">
@@ -176,7 +203,7 @@
         </div>
       </section>
 
-      <section class="sec">
+      <section class="sec" id="secModel">
         <h3>模型</h3>
         <div class="fields">
           <label class="field wide">
@@ -216,6 +243,17 @@
           </label>
 
           <label class="field">
+            <span class="field-label">思考强度</span>
+            <select id="cfgThinking">
+              <option value="">默认</option>
+              <option value="off">关闭（更快、更省上下文）</option>
+              <option value="low">低</option>
+              <option value="high">高</option>
+              <option value="max">最高</option>
+            </select>
+          </label>
+
+          <label class="field">
             <span class="field-label">最大输出 tokens</span>
             <input id="cfgMax" type="number" min="256" max="65536" step="256">
           </label>
@@ -229,7 +267,7 @@
         <p class="form-error" id="settingsError" hidden></p>
       </section>
 
-      <section class="sec">
+      <section class="sec" id="secSearch">
         <h3>联网检索</h3>
         <div class="fields">
           <label class="field">
@@ -247,7 +285,7 @@
         <div id="searchTestOut" class="test-out" hidden></div>
       </section>
 
-      <section class="sec">
+      <section class="sec" id="secAdvanced">
         <h3>高级</h3>
         <details class="advanced">
           <summary>图片理解</summary>
@@ -270,7 +308,7 @@
         </details>
       </section>
 
-      <section class="sec">
+      <section class="sec" id="secComputer">
         <h3>电脑操作</h3>
         <div class="fields">
           <label class="field wide">
@@ -292,7 +330,7 @@
         <p class="note">写入类命令（终端）默认转人工审批；交互式命令会被直接拒绝，不会静默挂起。</p>
       </section>
 
-      <section class="sec">
+      <section class="sec" id="secContext">
         <h3>上下文</h3>
         <div class="fields">
           <label class="field">
@@ -307,7 +345,7 @@
         <p class="note">默认 35%：只有估算上下文真的超过窗口的 35% 才压缩。实测强制压缩会让前缀缓存失效，成本反而上升。</p>
       </section>
 
-      <section class="sec">
+      <section class="sec" id="secData">
         <h3>数据</h3>
         <div class="row wrap">
           <button id="btnOpenData" class="ghost" type="button">打开数据目录</button>
@@ -316,6 +354,7 @@
           <button id="btnClearAll" class="ghost danger" type="button">清空全部任务</button>
         </div>
       </section>
+      </div>
     </div>
     <div class="sheet-foot">
       <span class="note" id="appVersion"></span>
@@ -347,7 +386,7 @@
         <div><kbd>Ctrl ⇧ C</kbd><span>复制最后一条回答</span></div>
         <div><kbd>Alt A</kbd><span>附件菜单</span></div>
         <div><kbd>Enter</kbd><span>发送；列表里执行当前项</span></div>
-        <div><kbd>Ctrl Enter</kbd><span>发送并要求先规划</span></div>
+        <div><kbd>Ctrl Enter</kbd><span>发送</span></div>
         <div><kbd>Shift Enter</kbd><span>输入换行</span></div>
         <div><kbd>Space</kbd><span>勾选 TODO / 开关选项</span></div>
         <div><kbd>Backspace</kbd><span>删除当前项（可撤销）</span></div>
@@ -358,6 +397,7 @@
         <div><kbd>a</kbd><span>进度面板内新增 TODO</span></div>
         <div><kbd>e</kbd><span>进度面板内编辑当前项</span></div>
         <div><kbd>Ctrl K</kbd><kbd>D</kbd><span>打开状态文档</span></div>
+        <div><kbd>Ctrl K</kbd><kbd>A</kbd><span>Allow All：自动批准工具审批（再按一次关闭）</span></div>
         <div><kbd>g G</kbd><span>列表中跳到首 / 尾</span></div>
         <div><kbd>x</kbd><span>侧栏内删除当前任务</span></div>
       </div>
@@ -381,6 +421,7 @@
 <script src="vendor/hljs.js"></script>
 <script src="vendor/katex/katex.min.js"></script>
 <script src="tauri-bridge.js"></script>
+<script src="ui-kit/dist/sui.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

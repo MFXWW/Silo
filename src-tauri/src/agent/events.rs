@@ -14,9 +14,11 @@ pub mod t {
     pub const APPROVAL_REQUEST: &str = "approval-request";
     pub const PLAN: &str = "plan";
     pub const PROGRESS: &str = "progress";
+    pub const TOOLS: &str = "tools";
+    pub const CLARIFY: &str = "clarify";
     pub const DONE: &str = "done";
     pub const ERROR: &str = "error";
 }
 
 #[allow(dead_code)]
-pub const STEP_KINDS: [&str; 6] = ["think", "tool", "plan", "action", "observation", "approval"];
+pub const STEP_KINDS: [&str; 7] = ["think", "tool", "plan", "action", "observation", "approval", "clarify"];

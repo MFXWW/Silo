@@ -129,8 +129,20 @@ pub fn state_doc(
         evidence.iter().map(|e| format!("- {}", e)).collect::<Vec<_>>().join("\n")
     };
     let guess = {
-        let v = field("hypotheses");
-        if v.is_empty() { "（无）".to_string() } else { v }
+        let h = field("hypotheses");
+        let a = field("assumptions");
+        let mut parts: Vec<String> = Vec::new();
+        if !a.is_empty() {
+            parts.push(format!("假设（未获用户确认，继续执行）：\n{}", a));
+        }
+        if !h.is_empty() {
+            parts.push(h);
+        }
+        if parts.is_empty() {
+            "（无）".to_string()
+        } else {
+            parts.join("\n\n")
+        }
     };
 
     [

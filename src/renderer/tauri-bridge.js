@@ -69,6 +69,24 @@
       cancel: function (runId) {
         return call('agent_cancel', { runId: runId }, { ok: false });
       },
+      resume: function (messages, options) {
+        var o = options || {};
+        return call(
+          'agent_resume',
+          {
+            payload: {
+              messages: messages,
+              webSearch: !!o.webSearch,
+              sessionId: o.sessionId,
+              plan: o.plan,
+              progress: o.progress,
+              mode: o.mode,
+              resume: o.resume || 'continue',
+            },
+          },
+          { runId: '' }
+        );
+      },
       approve: function (runId, stepId, approved) {
         return call('agent_approve', { runId: runId, stepId: stepId, approved: !!approved }, { ok: false });
       },
@@ -114,6 +132,9 @@
       },
       openDataDir: function () {
         return call('app_open_data_dir', {}, { ok: true });
+      },
+      preview: function (path) {
+        return call('app_preview', { path: path || '' }, { error: '预览失败' });
       },
     },
   };

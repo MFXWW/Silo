@@ -35,6 +35,7 @@
     images: [],
     filter: '',
     webSearch: false,
+    allowAll: false,
     theme: 'light',
     themeSource: 'system',
     material: 'acrylic',
@@ -140,6 +141,7 @@
           themeSource: state.themeSource,
           material: state.material,
           webSearch: state.webSearch,
+          allowAll: state.allowAll,
           planOpen: state.planOpen,
         })
       );
@@ -154,9 +156,16 @@
     state.themeSource = ['system', 'light', 'dark'].includes(ui.themeSource) ? ui.themeSource : 'system';
     state.material = MATERIALS.includes(ui.material) ? ui.material : 'acrylic';
     state.webSearch = !!ui.webSearch;
+    state.allowAll = !!ui.allowAll;
     state.planOpen = !!ui.planOpen;
     applyTheme();
     applyMaterial();
+    syncAllowAllBadge();
+  }
+
+  function syncAllowAllBadge() {
+    const el = $('#allowAllBadge');
+    if (el) el.hidden = !state.allowAll;
   }
 
   /* =========================================================
@@ -208,6 +217,8 @@
         state: ['pending', 'in_progress', 'blocked', 'done'].includes(t.state) ? t.state : 'pending',
         criteria: String(t.criteria || '').slice(0, 500),
         detail: String(t.detail || '').slice(0, 2000),
+        retries: Number(t.retries) || 0,
+        skipped: !!t.skipped,
       }))
       .filter((t) => t.title);
   }
@@ -219,6 +230,23 @@
       criteria: String(p.criteria || '').slice(0, 2000),
       status: String(p.status || '').slice(0, 2000),
       hypotheses: String(p.hypotheses || '').slice(0, 2000),
+      assumptions: String(p.assumptions || '').slice(0, 4000),
+      clarify: String(p.clarify || '').slice(0, 4000),
+    };
+  }
+
+  /** 每个会话的开工前工具规划：{ tools, todo, reason, at } */
+  function normalizeToolPlan(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const allowed = ['terminal', 'web_search', 'fetch_page', 'log_read'];
+    const tools = Array.isArray(raw.tools)
+      ? [...new Set(raw.tools.filter((t) => allowed.includes(t)))]
+      : [];
+    return {
+      tools,
+      todo: !!raw.todo,
+      reason: String(raw.reason || '').slice(0, 200),
+      at: Number(raw.at) || 0,
     };
   }
 
@@ -227,6 +255,7 @@
     for (const c of out) {
       c.plan = normalizePlan(c.plan);
       c.progress = normalizeProgress(c.progress);
+      c.toolPlan = normalizeToolPlan(c.toolPlan);
       for (const m of c.messages) {
         if (!m || m.role !== 'assistant') continue;
         if (m.status === 'streaming') m.status = 'stopped';
@@ -237,6 +266,11 @@
         }
         for (const s of m.steps) if (s && s.state === 'running') s.state = 'stopped';
         if (m.phase === 'prepare') m.phase = 'done';
+        if (typeof m.reasoning === 'string' && m.reasoning.trim()) {
+          m.reasoning = m.reasoning.slice(0, 30000);
+        } else {
+          delete m.reasoning;
+        }
       }
     }
     return out;
@@ -266,6 +300,7 @@
       messages: [],
       plan: [],
       progress: normalizeProgress(null),
+      toolPlan: null,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
@@ -666,10 +701,116 @@
     if (restoreFocus) focusInput();
   }
 
+  /* ---- 只读预览（Ctrl+K → C） ---- */
+
+  function previewSize(n) {
+    if (!n) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  function openPreview() {
+    closeAttachMenu({ restoreFocus: false });
+    $('#previewLayer').hidden = false;
+    $('#previewPath').value = '';
+    $('#previewPath').focus();
+    loadPreview('');
+  }
+
+  function closePreview({ restoreFocus = true } = {}) {
+    const layer = $('#previewLayer');
+    if (layer.hidden) return;
+    layer.hidden = true;
+    if (restoreFocus) focusInput();
+  }
+
+  async function loadPreview(path) {
+    $('#previewMeta').textContent = '读取中…';
+    let res = null;
+    try {
+      res = await silo.app.preview(path);
+    } catch {}
+    renderPreview(res || { error: '预览失败' });
+  }
+
+  function renderPreview(data) {
+    const box = $('#previewContent');
+    const meta = $('#previewMeta');
+    box.innerHTML = '';
+    if (!data || data.error) {
+      meta.textContent = (data && data.error) || '预览失败';
+      return;
+    }
+    const bits = [data.path || '.'];
+    if (data.size) bits.push(previewSize(data.size));
+    if (data.truncated) bits.push('已截断');
+    meta.textContent = bits.join(' · ');
+
+    if (data.kind === 'dir') {
+      const list = document.createElement('div');
+      list.className = 'preview-list';
+      for (const e of data.entries || []) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'preview-entry' + (e.dir ? ' is-dir' : '');
+        btn.textContent = (e.dir ? '📁 ' : '📄 ') + e.name;
+        btn.addEventListener('click', () => {
+          $('#previewPath').value = e.path;
+          loadPreview(e.path);
+        });
+        list.appendChild(btn);
+      }
+      if (!list.children.length) {
+        list.textContent = '（空目录）';
+        list.className = 'preview-empty';
+      }
+      box.appendChild(list);
+      return;
+    }
+
+    if (data.kind === 'image') {
+      const img = document.createElement('img');
+      img.className = 'preview-image';
+      img.src = data.dataUrl;
+      img.alt = data.name || '图片预览';
+      box.appendChild(img);
+      return;
+    }
+
+    if (data.kind === 'markdown') {
+      const div = document.createElement('div');
+      div.className = 'msg-body preview-markdown';
+      div.innerHTML = mdHtml(data.content || '');
+      box.appendChild(div);
+      return;
+    }
+
+    if (data.kind === 'html') {
+      let clean = '';
+      try {
+        clean = window.DOMPurify
+          ? DOMPurify.sanitize(data.content || '', {
+              FORBID_TAGS: ['script', 'style', 'iframe', 'form', 'input', 'textarea', 'button', 'link'],
+            })
+          : '';
+      } catch {}
+      const div = document.createElement('div');
+      div.className = 'msg-body preview-markdown';
+      div.innerHTML = clean;
+      box.appendChild(div);
+      return;
+    }
+
+    const pre = document.createElement('pre');
+    pre.className = 'preview-code' + (data.kind === 'diff' ? ' is-diff' : '');
+    pre.textContent = data.content || '';
+    box.appendChild(pre);
+  }
+
   function renderProgress() {
     const box = $('#progress');
     const session = activeSession();
-    // 轻任务不占版面：只有存在计划，或用户主动展开时才显示
     if (!session || (!hasPlanContent(session) && !state.planOpen)) {
       box.hidden = true;
       return;
@@ -693,7 +834,7 @@
     if (!todos.length) {
       const d = document.createElement('li');
       d.className = 'todo-empty';
-      d.textContent = '还没有计划。按 a 新增，或直接发一条重任务。';
+      d.textContent = '还没有计划。按 a 新增。';
       list.appendChild(d);
       return;
     }
@@ -750,7 +891,12 @@
       const title = document.createElement('span');
       title.className = 'title';
       title.textContent = t.title;
-      if (t.state === 'in_progress') {
+      if (t.skipped) {
+        const b = document.createElement('span');
+        b.className = 'badge';
+        b.textContent = '已跳过';
+        title.appendChild(b);
+      } else if (t.state === 'in_progress') {
         const b = document.createElement('span');
         b.className = 'badge';
         b.textContent = '进行中';
@@ -758,7 +904,7 @@
       } else if (t.state === 'blocked') {
         const b = document.createElement('span');
         b.className = 'badge';
-        b.textContent = '阻塞';
+        b.textContent = t.retries ? `阻塞 ${t.retries}/3` : '阻塞';
         title.appendChild(b);
       }
       li.append(dot, title);
@@ -802,6 +948,8 @@
       if (document.activeElement === el) continue;
       el.value = p[key] || '';
     }
+    const assumptions = $('#docAssumptions');
+    if (assumptions) assumptions.textContent = p.assumptions || '（无）';
   }
 
   function commitPlan(session) {
@@ -931,14 +1079,6 @@
     commitPlan(session);
   }
 
-  function lookHeavy(text) {
-    const s = String(text || '');
-    if (s.length > 40) return true;
-    return /(修改|创建|新建|写入|删除|重命名|重构|实现|修复|安装|运行|执行|脚本|文件|目录|代码|测试|部署|build|install|run|edit|write|create|delete|fix|refactor|test)/i.test(
-      s
-    );
-  }
-
   /* =========================================================
    * 消息渲染
    * ========================================================= */
@@ -967,12 +1107,23 @@
         s.kind === 'tool' ||
         s.kind === 'action' ||
         s.kind === 'plan' ||
+        s.kind === 'clarify' ||
         s.kind === 'approval' ||
         (s.text && String(s.text).trim())
     );
   }
 
   function stepHtml(s) {
+    if (s.kind === 'clarify') {
+      const qs = (s.questions || []).map((q) => `<li>${esc(q)}</li>`).join('');
+      const as = (s.assumptions || []).map((a) => `<li>${esc(a)}</li>`).join('');
+      if (!qs && !as) return '';
+      return `<div class="step step-clarify">
+        <div class="clarify-title">澄清</div>
+        ${qs ? `<div class="clarify-row"><span class="clarify-label">问题</span><ol>${qs}</ol></div>` : ''}
+        ${as ? `<div class="clarify-row"><span class="clarify-label">假设</span><ul>${as}</ul></div>` : ''}
+      </div>`;
+    }
     if (s.kind === 'approval') {
       const decided = s.decided === true ? '已允许' : s.decided === false ? '已拒绝' : '';
       const sid = s.stepId || s.id;
@@ -1088,6 +1239,14 @@
         <div class="content md"></div>
         <div class="sources" hidden></div>
         <div class="msg-error" hidden></div>
+        ${
+          m.status === 'stopped'
+            ? `<div class="resume-acts">
+                 <button type="button" data-act="resume" data-mode="continue">继续当前项</button>
+                 <button type="button" data-act="resume" data-mode="replan">重新规划</button>
+               </div>`
+            : ''
+        }
         <div class="acts">
           <button type="button" data-act="copy">复制</button>
           <button type="button" data-act="regen">重新生成</button>
@@ -1306,6 +1465,21 @@
         break;
       }
       case 'approval-request': {
+        if (state.allowAll) {
+          upsertStep(m, {
+            id: `approval-${event.id}`,
+            kind: 'approval',
+            state: 'done',
+            stepId: event.id,
+            title: `已自动允许：${event.name || '操作'}`,
+            risk: event.risk,
+            decided: true,
+          });
+          setRunNote('Allow All：已自动批准');
+          if (run.runId) silo.agent.approve(run.runId, event.id, true).catch(() => {});
+          scheduleStream();
+          break;
+        }
         upsertStep(m, {
           id: `approval-${event.id}`,
           kind: 'approval',
@@ -1318,11 +1492,43 @@
         scheduleStream();
         break;
       }
+      case 'clarify': {
+        const qs = Array.isArray(event.questions) ? event.questions : [];
+        const as = Array.isArray(event.assumptions) ? event.assumptions : [];
+        if (qs.length || as.length) {
+          upsertStep(m, {
+            id: 'clarify',
+            kind: 'clarify',
+            state: 'done',
+            questions: qs,
+            assumptions: as,
+          });
+          const s = state.sessions.find((c) => c.id === run.sessionId);
+          if (s && as.length) s.progress.assumptions = as.map((a) => `- ${a}`).join('\n');
+          if (docOpen() && s) renderDoc(s);
+        }
+        scheduleStream();
+        break;
+      }
+      case 'tools': {
+        const s = state.sessions.find((c) => c.id === run.sessionId);
+        if (s) {
+          s.toolPlan = normalizeToolPlan(event);
+          persistSessions();
+          const names = (s.toolPlan?.tools || []).slice();
+          if (s.toolPlan?.todo) names.push('todo');
+          setRunNote(names.length ? `工具：${names.join(' · ')}` : '直接作答');
+        }
+        scheduleStream();
+        break;
+      }
       case 'plan':
         if (Array.isArray(event.plan)) {
           const s = state.sessions.find((c) => c.id === run.sessionId);
           if (s) {
+            const had = s.plan.length > 0;
             s.plan = event.plan;
+            if (!had && event.plan.length) state.planOpen = true;
             renderProgress();
           }
         }
@@ -1353,6 +1559,9 @@
         break;
       }
       case 'done':
+        if (typeof event.reasoning === 'string' && event.reasoning.trim()) {
+          m.reasoning = event.reasoning.slice(0, 30000);
+        }
         finalizeRun(run, event.aborted ? 'stopped' : 'done');
         break;
       default:
@@ -1392,19 +1601,22 @@
     if (session && m.status === 'done') maybeTitle(session);
   }
 
-  function startRun(session, message, { webSearch }) {
-    const history = session.messages
-      .filter(
-        (m) =>
-          m.id !== message.id &&
-          (m.role === 'user' || m.role === 'assistant') &&
-          ((m.content && m.content.trim()) || m.images?.length)
-      )
-      .map((m) => ({
-        role: m.role,
-        content: m.content || '',
-        ...(m.role === 'user' && m.images?.length ? { images: m.images } : {}),
-      }));
+  function startRun(session, message, { webSearch, resumeMode, historyOverride } = {}) {
+    const history =
+      historyOverride ||
+      session.messages
+        .filter(
+          (m) =>
+            m.id !== message.id &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            ((m.content && m.content.trim()) || m.images?.length)
+        )
+        .map((m) => ({
+          role: m.role,
+          content: m.content || '',
+          ...(m.role === 'user' && m.images?.length ? { images: m.images } : {}),
+          ...(m.role === 'assistant' && m.reasoning ? { reasoning: m.reasoning } : {}),
+        }));
 
     const run = {
       sessionId: session.id,
@@ -1415,16 +1627,20 @@
     state.pendingEvents.clear();
     state.run = run;
     setBusy(true);
-    setRunNote('正在准备…');
+    setRunNote(resumeMode ? '继续处理…' : '正在准备…');
 
-    silo.agent
-      .start(history, {
-        webSearch,
-        sessionId: session.id,
-        plan: session.plan,
-        progress: session.progress,
-        mode: session.plan.length ? 'heavy' : undefined,
-      })
+    const options = {
+      webSearch,
+      sessionId: session.id,
+      plan: session.plan,
+      progress: session.progress,
+      toolPlan: session.toolPlan || null,
+    };
+    const starter = resumeMode
+      ? silo.agent.resume(history, { ...options, resume: resumeMode })
+      : silo.agent.start(history, options);
+
+    starter
       .then(({ runId }) => {
         run.runId = runId;
         const buffered = state.pendingEvents.get(runId) || [];
@@ -1436,6 +1652,58 @@
         message.error = e?.message || '启动失败';
         finalizeRun(run, 'error');
       });
+  }
+
+  /** 停止后：从当前项继续（默认）或扔掉旧计划重新规划 */
+  function resumeRun(msgId, mode) {
+    const session = activeSession();
+    if (!session || state.run) return;
+    const idx = session.messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    let lastUser = -1;
+    for (let i = session.messages.length - 1; i >= 0; i--) {
+      if (session.messages[i].role === 'user') {
+        lastUser = i;
+        break;
+      }
+    }
+    if (lastUser < 0) return;
+    const history = session.messages
+      .slice(0, lastUser + 1)
+      .filter(
+        (m) =>
+          (m.role === 'user' || m.role === 'assistant') &&
+          ((m.content && m.content.trim()) || m.images?.length)
+      )
+      .map((m) => ({
+        role: m.role,
+        content: m.content || '',
+        ...(m.role === 'user' && m.images?.length ? { images: m.images } : {}),
+        ...(m.role === 'assistant' && m.reasoning ? { reasoning: m.reasoning } : {}),
+      }));
+
+    const asst = {
+      id: uid(),
+      role: 'assistant',
+      content: '',
+      steps: [],
+      phase: 'prepare',
+      sources: [],
+      status: 'streaming',
+      model: state.config?.model || MODEL_FALLBACK,
+      ts: Date.now(),
+    };
+    session.messages.push(asst);
+    session.updatedAt = Date.now();
+    state.planOpen = session.plan.length > 0;
+    persistSessions(true);
+    renderThread();
+    scrollToBottom(false);
+    startRun(session, asst, {
+      webSearch: state.webSearch,
+      resumeMode: mode === 'replan' ? 'replan' : 'continue',
+      historyOverride: history,
+    });
   }
 
   function stopRun() {
@@ -1493,7 +1761,7 @@
     return map[ext] || 'text';
   }
 
-  async function sendMessage(opts = {}) {
+  async function sendMessage() {
     if (state.run) return;
     if (!state.config?.hasApiKey && !state.config?.mock) {
       toast('还没有配置 API Key', 'error');
@@ -1533,19 +1801,8 @@
       content += (content ? '\n\n' : '') + blocks.join('\n\n');
     }
 
-    // 重任务（写入类、多步、明确要求先规划）就地建立一条计划
-    if (!session.plan.length && (opts.forcePlan || lookHeavy(content))) {
-      session.plan.push({
-        id: `t${Date.now().toString(36)}`,
-        title: titleFrom(text || images[0]?.name || atts[0]?.name || '执行任务'),
-        state: 'in_progress',
-        criteria: '',
-        detail: '',
-      });
-      session.progress.originalTask = content.slice(0, 8000);
-      state.planOpen = true;
-      persistUi();
-    }
+    // 工具集与是否需要 todo 由后端开工前的一次模型调用决定
+    session.progress.originalTask = content.slice(0, 8000);
 
     const userMsg = { id: uid(), role: 'user', content, ts: Date.now(), ...(imageIds.length ? { images: imageIds } : {}) };
     session.messages.push(userMsg);
@@ -1889,6 +2146,45 @@
     toast(state.webSearch ? '已开启联网检索' : '已关闭联网检索');
   }
 
+  /** Allow All：所有写入/控制类工具调用自动批准；开启时需确认 */
+  function toggleAllowAll(force) {
+    const next = force === undefined ? !state.allowAll : !!force;
+    if (next && !state.allowAll) {
+      const ok = window.confirm('开启 Allow All 后，所有写入/控制操作将自动批准，不再逐次询问。确定开启？');
+      if (!ok) return;
+    }
+    state.allowAll = next;
+    persistUi();
+    syncAllowAllBadge();
+    toast(next ? 'Allow All 已开启：自动批准工具调用' : 'Allow All 已关闭：恢复逐次审批');
+    if (next) approvePendingApprovals();
+  }
+
+  /** 开启 Allow All 时把当前挂起的审批一并放行 */
+  function approvePendingApprovals() {
+    const run = state.run;
+    if (!run?.runId) return;
+    const ids = (run.message.steps || [])
+      .filter((s) => s.kind === 'approval' && s.state === 'running')
+      .map((s) => s.stepId)
+      .filter(Boolean);
+    for (const stepId of ids) {
+      silo.agent
+        .approve(run.runId, stepId, true)
+        .then((res) => {
+          if (!res?.ok) return;
+          const step = (run.message.steps || []).find((s) => s.kind === 'approval' && s.stepId === stepId);
+          if (step) {
+            step.decided = true;
+            step.state = 'done';
+            step.title = String(step.title || '操作').replace(/^需要审批：/, '已自动允许：');
+          }
+          scheduleStream();
+        })
+        .catch(() => {});
+    }
+  }
+
   /* ---------------- 附件菜单 ---------------- */
 
   function openAttachMenu() {
@@ -1943,6 +2239,7 @@
           { id: 'sidebar', key: 'b', label: '任务侧栏', hint: 'Ctrl B', run: () => toggleSidebar() },
           { id: 'progress', key: 'p', label: '进度面板（TODO）', hint: '', run: () => toggleProgress() },
           { id: 'doc', key: 'd', label: '状态文档', hint: '', run: () => openDocSheet() },
+          { id: 'preview', key: 'c', label: '只读预览（目录 / 文本 / 图片）', hint: '', run: () => openPreview() },
         ],
       },
       {
@@ -1965,6 +2262,13 @@
             label: state.webSearch ? '关闭联网检索' : '开启联网检索',
             hint: '',
             run: () => toggleWeb(),
+          },
+          {
+            id: 'allow-all',
+            key: 'a',
+            label: state.allowAll ? '关闭 Allow All（自动批准）' : '开启 Allow All（自动批准）',
+            hint: state.allowAll ? '当前：开' : '当前：关',
+            run: () => toggleAllowAll(),
           },
         ],
       },
@@ -2040,7 +2344,7 @@
       const it = byId.get(id);
       if (it && !out.includes(it)) out.push(it);
     }
-    for (const id of ['progress', 'doc', 'new', 'web', 'settings', 'export', 'help']) {
+    for (const id of ['progress', 'doc', 'new', 'web', 'allow-all', 'settings', 'export', 'help']) {
       const it = byId.get(id);
       if (it && !out.includes(it)) out.push(it);
     }
@@ -2287,6 +2591,79 @@
    * 设置 / 帮助
    * ========================================================= */
 
+  /* ---------- 设置分区导航（Sui.group 控件组） ---------- */
+
+  let settingsNav = null;
+
+  function settingsFirstFocusable(sec) {
+    return $$('button, input, select, textarea, [tabindex]:not([tabindex="-1"])', sec)
+      .find((el) => !el.disabled && !el.hidden);
+  }
+
+  /** 把设置面板左侧的分区列表交给控件组：↑↓ 选择分区，Enter / → 进入分区 */
+  function initSettingsNav() {
+    const nav = $('#settingsNav');
+    const pane = $('#settingsPane');
+    if (!nav || !pane || !window.Sui || settingsNav) return;
+
+    const sections = $$('#settingsPane > .sec');
+    if (!sections.length) return;
+
+    nav.textContent = '';
+    sections.forEach((sec, i) => {
+      const title = sec.querySelector('h3');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.suiItem = '';
+      btn.dataset.index = String(i);
+      btn.textContent = (title ? title.textContent : `分区 ${i + 1}`).trim();
+      if (sec.id) btn.setAttribute('aria-controls', sec.id);
+      nav.appendChild(btn);
+    });
+
+    let fromScroll = false;
+
+    function goTo(index, focusFirst) {
+      const sec = sections[index];
+      if (!sec) return;
+      sec.scrollIntoView({ block: 'start' });
+      if (focusFirst) {
+        const first = settingsFirstFocusable(sec);
+        if (first) first.focus();
+      }
+    }
+
+    settingsNav = window.Sui.group(nav, {
+      label: '设置分区',
+      ariaCurrent: 'true',
+      onChange: (indices) => {
+        if (!fromScroll) goTo(indices[0] || 0, false);
+      }
+    });
+
+    nav.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-sui-item]');
+      if (!btn) return;
+      goTo(Number(btn.dataset.index) || 0, true);
+    });
+
+    // 内容区滚动时反向同步高亮，但不触发再次滚动
+    function syncFromScroll() {
+      if (!settingsNav) return;
+      const paneTop = pane.getBoundingClientRect().top;
+      let active = 0;
+      sections.forEach((sec, i) => {
+        if (sec.getBoundingClientRect().top - paneTop <= 24) active = i;
+      });
+      if (settingsNav.getSelection()[0] !== active) {
+        fromScroll = true;
+        settingsNav.select(active);
+        fromScroll = false;
+      }
+    }
+    pane.addEventListener('scroll', syncFromScroll);
+  }
+
   async function refreshConfig() {
     try {
       state.config = await silo.config.get();
@@ -2312,7 +2689,17 @@
 
     closeAttachMenu({ restoreFocus: false });
     $('#settingsLayer').hidden = false;
-    $('#cfgKey').focus();
+    initSettingsNav();
+    const pane = $('#settingsPane');
+    if (pane) pane.scrollTop = 0;
+    if (settingsNav) {
+      settingsNav.refresh();
+      settingsNav.select(0);
+      settingsNav.focus(0);
+      if (pane) pane.scrollTop = 0;
+    } else {
+      $('#cfgKey').focus();
+    }
   }
 
   /** 把当前配置填进表单；API Key 不回显，只显示掩码提示 */
@@ -2334,6 +2721,7 @@
     $('#cfgVisionModel').value = c.visionModel || '';
     $('#cfgVisionBase').value = c.visionBaseUrl || '';
     $('#cfgTemp').value = String(c.temperature ?? 1);
+    $('#cfgThinking').value = c.thinkingEffort || '';
     $('#cfgMax').value = String(c.maxTokens ?? 8192);
     $('#cfgResults').value = String(c.searchResults ?? 6);
     $('#cfgPages').value = String(c.searchPages ?? 3);
@@ -2360,6 +2748,7 @@
       visionModel: $('#cfgVisionModel').value.trim(),
       visionBaseUrl: $('#cfgVisionBase').value.trim(),
       temperature: $('#cfgTemp').value,
+      thinkingEffort: $('#cfgThinking').value,
       maxTokens: $('#cfgMax').value,
       searchResults: $('#cfgResults').value,
       searchPages: $('#cfgPages').value,
@@ -2603,6 +2992,7 @@
     return (
       !$('#paletteLayer').hidden ||
       !$('#docLayer').hidden ||
+      !$('#previewLayer').hidden ||
       !$('#settingsLayer').hidden ||
       !$('#helpLayer').hidden ||
       !$('#attachMenu').hidden ||
@@ -2672,7 +3062,7 @@
   }
 
   function activeLayer() {
-    for (const id of ['#paletteLayer', '#docLayer', '#settingsLayer', '#helpLayer']) {
+    for (const id of ['#paletteLayer', '#docLayer', '#previewLayer', '#settingsLayer', '#helpLayer']) {
       const el = $(id);
       if (!el.hidden) return el;
     }
@@ -2754,6 +3144,11 @@
         if (!$('#docLayer').hidden) {
           e.preventDefault();
           closeDocSheet();
+          return;
+        }
+        if (!$('#previewLayer').hidden) {
+          e.preventDefault();
+          closePreview();
           return;
         }
         if (!$('#settingsLayer').hidden) {
@@ -3150,6 +3545,7 @@
       else if (act === 'regen') regenerate(id);
       else if (act === 'del') deleteMessage(id);
       else if (act === 'edit') editMessage(id);
+      else if (act === 'resume') resumeRun(id, btn.dataset.mode || 'continue');
     });
 
     const ta = $('#input');
@@ -3160,7 +3556,7 @@
     ta.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
-        if (!state.run) sendMessage({ forcePlan: e.ctrlKey || e.metaKey });
+        if (!state.run) sendMessage();
       }
     });
 
@@ -3221,6 +3617,20 @@
     $('#btnDocClose2').addEventListener('click', () => closeDocSheet());
     $('#docLayer').addEventListener('mousedown', (e) => {
       if (e.target.id === 'docLayer') closeDocSheet();
+    });
+
+    // 只读预览浮层（Ctrl+K → C）
+    $('#btnClosePreview').addEventListener('click', () => closePreview());
+    $('#btnPreviewClose2').addEventListener('click', () => closePreview());
+    $('#previewLayer').addEventListener('mousedown', (e) => {
+      if (e.target.id === 'previewLayer') closePreview();
+    });
+    $('#btnPreviewOpen').addEventListener('click', () => loadPreview($('#previewPath').value.trim()));
+    $('#previewPath').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        loadPreview($('#previewPath').value.trim());
+      }
     });
 
     // 进度面板

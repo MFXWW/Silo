@@ -15,6 +15,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("visionModel", "图片理解模型"),
     ("visionBaseUrl", "图片理解 API 地址"),
     ("temperature", "温度"),
+    ("thinkingEffort", "思考强度（默认/off/low/high/max）"),
     ("maxTokens", "最大输出 tokens"),
     ("systemPrompt", "系统提示词"),
     ("searchResults", "搜索结果数"),
@@ -40,6 +41,7 @@ fn canonical(name: &str) -> Option<&'static str> {
         "vision-model" | "imagemodel" | "image-model" | "visionmodel" => "visionModel",
         "vision-base-url" | "vision-url" | "image-url" | "visionbaseurl" => "visionBaseUrl",
         "temp" | "temperature" => "temperature",
+        "thinking" | "thinking-effort" | "thinkingeffort" | "reasoning-effort" => "thinkingEffort",
         "max-tokens" | "maxtokens" => "maxTokens",
         "system-prompt" | "systemprompt" | "prompt" => "systemPrompt",
         "search-results" | "searchresults" => "searchResults",
@@ -128,6 +130,7 @@ fn usage() -> String {
 字段：{}\r\n\r\n\
 示例：\r\n  Silo.exe --config set model deepseek-reasoner\r\n\
   Silo.exe --config set temperature 0.7\r\n\
+  Silo.exe --config set thinking-effort low\r\n\
   Silo.exe --config set workspace-dir D:\\work\r\n",
         FIELDS.iter().map(|(id, _)| *id).collect::<Vec<_>>().join(" / ")
     )

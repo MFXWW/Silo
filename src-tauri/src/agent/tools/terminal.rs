@@ -146,7 +146,7 @@ where
     out
 }
 
-fn spawn_shell(command: &str, cwd: &str) -> std::io::Result<Child> {
+fn spawn_shell(command: &str, cwd: &str, envs: &[(String, String)]) -> std::io::Result<Child> {
     let mut cmd = Command::new("cmd.exe");
     cmd.arg("/d").arg("/s").arg("/c");
     #[cfg(windows)]
@@ -160,6 +160,9 @@ fn spawn_shell(command: &str, cwd: &str) -> std::io::Result<Child> {
     {
         cmd.arg(command);
     }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
     cmd.current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -168,11 +171,23 @@ fn spawn_shell(command: &str, cwd: &str) -> std::io::Result<Child> {
         .spawn()
 }
 
+#[allow(dead_code)]
 pub async fn run_command(command: &str, cwd: &str, timeout_secs: u64, cancel: &Cancel) -> RunResult {
+    run_command_with_env(command, cwd, timeout_secs, cancel, &[]).await
+}
+
+/// 带额外环境变量的执行；用于把日志目录 / 会话 id 传给命令，方便模型自己 grep 日志
+pub async fn run_command_with_env(
+    command: &str,
+    cwd: &str,
+    timeout_secs: u64,
+    cancel: &Cancel,
+    envs: &[(String, String)],
+) -> RunResult {
     let started = Instant::now();
     let started_ms = now_ms();
 
-    let child = match spawn_shell(command, cwd) {
+    let child = match spawn_shell(command, cwd, envs) {
         Ok(c) => c,
         Err(e) => {
             return RunResult {
@@ -272,7 +287,19 @@ pub fn spec(timeout: u64) -> Value {
     )
 }
 
+#[allow(dead_code)]
 pub async fn execute(args: &Value, workspace: &str, default_timeout: u64, cancel: &Cancel) -> Outcome {
+    execute_with_env(args, workspace, default_timeout, cancel, &[]).await
+}
+
+/// 同 execute，额外注入环境变量（SILO_LOG_DIR / SILO_SESSION_ID 等）
+pub async fn execute_with_env(
+    args: &Value,
+    workspace: &str,
+    default_timeout: u64,
+    cancel: &Cancel,
+    envs: &[(String, String)],
+) -> Outcome {
     let command = args.get("command").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if command.is_empty() {
         return Outcome::err("缺少命令", "错误：缺少 command 参数。");
@@ -296,7 +323,7 @@ pub async fn execute(args: &Value, workspace: &str, default_timeout: u64, cancel
         .unwrap_or(default_timeout)
         .clamp(5, 600);
 
-    let res = run_command(&command, &cwd, secs, cancel).await;
+    let res = run_command_with_env(&command, &cwd, secs, cancel, envs).await;
     if !res.spawn_error.is_empty() {
         return Outcome::err("启动失败", format!("错误：{}", res.spawn_error));
     }
@@ -352,5 +379,26 @@ mod tests {
         assert_eq!(classify("ssh host -c ls"), "");
         assert_eq!(classify("ssh host"), "交互式 SSH 会话");
         assert_eq!(classify("cargo test"), "");
+    }
+
+    #[tokio::test]
+    async fn injected_env_reaches_command() {
+        let dir = std::env::temp_dir().join(format!("silo-env-{}", crate::util::hex_id(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let envs = vec![
+            ("SILO_SESSION_ID".to_string(), "sess-env-1".to_string()),
+            ("SILO_LOG_DIR".to_string(), dir.to_string_lossy().to_string()),
+        ];
+        let out = execute_with_env(
+            &serde_json::json!({ "command": "echo %SILO_SESSION_ID%" }),
+            dir.to_string_lossy().as_ref(),
+            10,
+            &Cancel::new(),
+            &envs,
+        )
+        .await;
+        assert!(out.ok, "命令应成功：{}", out.content);
+        assert!(out.content.contains("sess-env-1"), "应能读到注入的会话 id：{}", out.content);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

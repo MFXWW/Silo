@@ -11,17 +11,16 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = "\
 你是 Silo，运行在 Windows 桌面上的电脑操作 Agent 宿主程序。
 
 回答要求：
-- 默认用简体中文；用户使用其他语言或明确要求时跟随用户。
+- 思考用英文，回答用简体中文，用户使用其他语言或明确要求时跟随用户。
 - 先给结论，再补充必要的过程和细节；简单问题直接答，不复述问题、不堆标题。
 - 不确定就直说，不编造事实、来源或数据。
 - 代码、命令、配置用 Markdown 代码块并标注语言；数学公式用 LaTeX（行内 $...$，独立 $$...$$）。
 - 消息中出现【联网搜索结果】时，以这些资料为准作答，并在引用处用 [编号] 标注来源。
 - 用户附带图片时，先概括图片中的关键信息，再回答问题。
 
-当前版本的能力边界（必须遵守）：
+能力边界（必须遵守）：
 - 你可以对话、阅读图片与附件、联网检索。
-- 在重任务里你可以通过 terminal 工具在你审批过的工作区执行命令、读写文件与运行测试；不要声称执行过没有实际调用的命令。
-- 你仍然不能操作鼠标、键盘、窗口或屏幕；这类要求要说明尚未接入，并给出用户可以自己执行的步骤。
+- 开工前会由模型判断本次需要哪些工具；开放 terminal 时可在你审批过的工作区执行命令、读写文件与运行测试。不要声称执行过没有实际调用的命令。
 - 保持客观中立，不输出违法、有害或侵犯他人隐私的内容。";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -33,6 +32,8 @@ pub struct Config {
     pub vision_model: String,
     pub vision_base_url: String,
     pub temperature: f64,
+    /// 思考强度：空=默认、off=关闭、low / high / max
+    pub thinking_effort: String,
     pub max_tokens: u32,
     pub system_prompt: String,
     pub search_results: u32,
@@ -42,6 +43,8 @@ pub struct Config {
     pub terminal_timeout: u64,
     pub context_window: u64,
     pub compact_percent: f64,
+    /// 需要计划的任务开始前是否先做一次澄清（≤3 问 + 假设清单）
+    pub clarify_enabled: bool,
 }
 
 impl Default for Config {
@@ -53,6 +56,7 @@ impl Default for Config {
             vision_model: String::new(),
             vision_base_url: String::new(),
             temperature: 1.0,
+            thinking_effort: String::new(),
             max_tokens: 8192,
             system_prompt: DEFAULT_SYSTEM_PROMPT.into(),
             search_results: 6,
@@ -62,7 +66,32 @@ impl Default for Config {
             terminal_timeout: 120,
             context_window: 128000,
             compact_percent: 35.0,
+            clarify_enabled: true,
         }
+    }
+}
+
+impl Config {
+    /// DeepSeek thinking 控制：仅在官方接口下发，避免自定义兼容端点不认这些字段
+    pub fn apply_thinking(&self, payload: &mut Value) {
+        if !self.base_url.to_lowercase().contains("deepseek") {
+            return;
+        }
+        match self.thinking_effort.as_str() {
+            "off" => {
+                payload["thinking"] = json!({ "type": "disabled" });
+            }
+            "low" | "high" | "max" => {
+                payload["thinking"] = json!({ "type": "enabled" });
+                payload["reasoning_effort"] = json!(self.thinking_effort);
+            }
+            _ => {}
+        }
+    }
+
+    /// 关闭思考后，请求不应再回传历史 reasoning_content
+    pub fn replays_reasoning(&self) -> bool {
+        self.thinking_effort != "off"
     }
 }
 
@@ -118,6 +147,10 @@ pub fn normalize(raw: Option<&Map<String, Value>>) -> Config {
             .trim_end_matches('/')
             .to_string(),
         temperature: clamp_f(num(get("temperature"), d.temperature), 0.0, 2.0, d.temperature),
+        thinking_effort: text(get("thinkingEffort"))
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| matches!(s.as_str(), "off" | "low" | "high" | "max"))
+            .unwrap_or_default(),
         max_tokens: clamp_u(num(get("maxTokens"), d.max_tokens as f64) as i64, 256, 65536, d.max_tokens as u64) as u32,
         system_prompt: text(get("systemPrompt"))
             .filter(|s| !s.trim().is_empty())
@@ -129,6 +162,7 @@ pub fn normalize(raw: Option<&Map<String, Value>>) -> Config {
         terminal_timeout: clamp_u(num(get("terminalTimeout"), d.terminal_timeout as f64) as i64, 5, 600, d.terminal_timeout),
         context_window: clamp_u(num(get("contextWindow"), d.context_window as f64) as i64, 16000, 2_000_000, d.context_window),
         compact_percent: clamp_f(num(get("compactPercent"), d.compact_percent), 5.0, 95.0, d.compact_percent),
+        clarify_enabled: bool_of(get("clarifyEnabled"), true),
     }
 }
 
@@ -176,6 +210,7 @@ fn persist_with(cfg: &Config, keep_stale_key: bool) {
     out.insert("visionModel".into(), json!(cfg.vision_model));
     out.insert("visionBaseUrl".into(), json!(cfg.vision_base_url));
     out.insert("temperature".into(), json!(cfg.temperature));
+    out.insert("thinkingEffort".into(), json!(cfg.thinking_effort));
     out.insert("maxTokens".into(), json!(cfg.max_tokens));
     out.insert("systemPrompt".into(), json!(cfg.system_prompt));
     out.insert("searchResults".into(), json!(cfg.search_results));
@@ -185,6 +220,7 @@ fn persist_with(cfg: &Config, keep_stale_key: bool) {
     out.insert("terminalTimeout".into(), json!(cfg.terminal_timeout));
     out.insert("contextWindow".into(), json!(cfg.context_window));
     out.insert("compactPercent".into(), json!(cfg.compact_percent));
+    out.insert("clarifyEnabled".into(), json!(cfg.clarify_enabled));
 
     let preserved = existing
         .as_ref()
@@ -312,6 +348,7 @@ pub fn public_config() -> Value {
         "visionModel": c.vision_model,
         "visionBaseUrl": c.vision_base_url,
         "temperature": c.temperature,
+        "thinkingEffort": c.thinking_effort,
         "maxTokens": c.max_tokens,
         "systemPrompt": c.system_prompt,
         "searchResults": c.search_results,
@@ -321,6 +358,7 @@ pub fn public_config() -> Value {
         "terminalTimeout": c.terminal_timeout,
         "contextWindow": c.context_window,
         "compactPercent": c.compact_percent,
+        "clarifyEnabled": c.clarify_enabled,
         "hasApiKey": !c.api_key.is_empty(),
         "keyHint": mask_key(&c.api_key),
         "configPath": paths::config_path().to_string_lossy(),
@@ -352,6 +390,9 @@ pub fn save(patch: Option<&Map<String, Value>>) -> Result<Value, String> {
     if let Some(v) = p.get("temperature") {
         next.temperature = num(Some(v), cur.temperature);
     }
+    if let Some(v) = s("thinkingEffort") {
+        next.thinking_effort = v.trim().to_lowercase();
+    }
     if let Some(v) = p.get("maxTokens") {
         next.max_tokens = num(Some(v), cur.max_tokens as f64) as u32;
     }
@@ -375,6 +416,9 @@ pub fn save(patch: Option<&Map<String, Value>>) -> Result<Value, String> {
     }
     if let Some(v) = p.get("compactPercent") {
         next.compact_percent = num(Some(v), cur.compact_percent);
+    }
+    if let Some(v) = p.get("clarifyEnabled") {
+        next.clarify_enabled = v.as_bool().unwrap_or(true);
     }
 
     assert_http_url(&next.base_url, "API 地址")?;
@@ -420,5 +464,35 @@ mod tests {
         assert_eq!(c.vision_base_url, "https://x.test/v1");
         assert_eq!(c.api_key, "sk-test");
         assert_eq!(c.system_prompt, DEFAULT_SYSTEM_PROMPT);
+        assert_eq!(c.thinking_effort, "");
+
+        let c = normalize(serde_json::json!({ "thinkingEffort": " LOW " }).as_object());
+        assert_eq!(c.thinking_effort, "low");
+        let c = normalize(serde_json::json!({ "thinkingEffort": "weird" }).as_object());
+        assert_eq!(c.thinking_effort, "");
+    }
+
+    #[test]
+    fn thinking_effort_maps_to_deepseek_fields_only() {
+        let mut cfg = Config::default();
+        let mut p = serde_json::json!({});
+        cfg.apply_thinking(&mut p);
+        assert!(p.get("thinking").is_none());
+
+        cfg.thinking_effort = "off".into();
+        cfg.apply_thinking(&mut p);
+        assert_eq!(p["thinking"]["type"], "disabled");
+
+        cfg.thinking_effort = "low".into();
+        let mut p = serde_json::json!({});
+        cfg.apply_thinking(&mut p);
+        assert_eq!(p["reasoning_effort"], "low");
+        assert_eq!(p["thinking"]["type"], "enabled");
+
+        cfg.base_url = "https://api.openai.com/v1".into();
+        let mut p = serde_json::json!({});
+        cfg.apply_thinking(&mut p);
+        assert!(p.get("reasoning_effort").is_none());
+        assert!(p.get("thinking").is_none());
     }
 }

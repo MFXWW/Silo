@@ -80,9 +80,7 @@ pub fn images_data(id: Option<String>) -> Value {
 
 /* ---------------- Agent ---------------- */
 
-#[tauri::command]
-pub fn agent_start(app: AppHandle, state: State<'_, AppState>, payload: Option<Value>) -> Value {
-    let p = payload.unwrap_or_else(|| json!({}));
+fn spawn_agent_run(app: &AppHandle, state: &AppState, p: Value) -> Value {
     let run_id = util::hex_id(8);
     let cancel = Cancel::new();
     state.runs.lock().unwrap().insert(run_id.clone(), cancel.clone());
@@ -99,13 +97,15 @@ pub fn agent_start(app: AppHandle, state: State<'_, AppState>, payload: Option<V
         Some(v) if v.is_object() => v.clone(),
         _ => store::normalize_progress(None),
     };
-    let mode = p.get("mode").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let tool_plan = p.get("toolPlan").cloned().filter(|v| v.is_object());
+    let resume = p.get("resume").and_then(|v| v.as_str()).map(|s| s.to_string());
     let cfg = config::get();
     let approvals = state.approvals.clone();
     let start_id = run_id.clone();
+    let app_handle = app.clone();
 
     tauri::async_runtime::spawn(async move {
-        let emit_app = app.clone();
+        let emit_app = app_handle.clone();
         let emit_run = start_id.clone();
         let emit = move |event: Value| {
             let _ = emit_app.emit(
@@ -126,18 +126,34 @@ pub fn agent_start(app: AppHandle, state: State<'_, AppState>, payload: Option<V
             session_id,
             plan,
             progress,
-            mode,
+            tool_plan,
+            resume,
             approve: Some(&approver),
         };
 
         engine::run(ctx, &cancel, &emit).await;
 
-        let st = app.state::<AppState>();
+        let st = app_handle.state::<AppState>();
         st.approvals.clear_run(&start_id);
         st.runs.lock().unwrap().remove(&start_id);
     });
 
     json!({ "runId": run_id })
+}
+
+#[tauri::command]
+pub fn agent_start(app: AppHandle, state: State<'_, AppState>, payload: Option<Value>) -> Value {
+    spawn_agent_run(&app, state.inner(), payload.unwrap_or_else(|| json!({})))
+}
+
+/// 中断后的续跑：resume=continue 从当前项继续，resume=replan 归档旧计划后重新规划
+#[tauri::command]
+pub fn agent_resume(app: AppHandle, state: State<'_, AppState>, payload: Option<Value>) -> Value {
+    let mut p = payload.unwrap_or_else(|| json!({}));
+    if p.get("resume").and_then(|v| v.as_str()).is_none() {
+        p["resume"] = json!("continue");
+    }
+    spawn_agent_run(&app, state.inner(), p)
 }
 
 #[tauri::command]
@@ -203,6 +219,184 @@ pub fn app_open_data_dir() -> Value {
     json!({ "ok": true })
 }
 
+const PREVIEW_TEXT_LIMIT: usize = 512 * 1024;
+const PREVIEW_IMAGE_LIMIT: u64 = 8 * 1024 * 1024;
+const PREVIEW_DIR_LIMIT: usize = 300;
+
+fn preview_root() -> Option<std::path::PathBuf> {
+    let ws = config::get().workspace_dir;
+    let base = if ws.trim().is_empty() {
+        std::env::current_dir().ok()?
+    } else {
+        std::path::PathBuf::from(ws.trim())
+    };
+    base.canonicalize().ok()
+}
+
+fn preview_kind(path: &std::path::Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    match ext.as_str() {
+        "md" | "markdown" => "markdown",
+        "html" | "htm" => "html",
+        "diff" | "patch" => "diff",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => "image",
+        _ => "text",
+    }
+}
+
+fn preview_mime(ext: &str) -> &'static str {
+    match ext {
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => "image/jpeg",
+    }
+}
+
+fn preview_entries(root: &std::path::Path, dir: &std::path::Path) -> Vec<Value> {
+    let mut list: Vec<Value> = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return list;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if matches!(name.as_str(), ".git" | "node_modules" | "target" | ".cargo") {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
+        list.push(json!({
+            "name": name,
+            "dir": ft.is_dir(),
+            "path": rel,
+        }));
+    }
+    list.sort_by(|a, b| {
+        let ad = a.get("dir").and_then(|v| v.as_bool()).unwrap_or(false);
+        let bd = b.get("dir").and_then(|v| v.as_bool()).unwrap_or(false);
+        bd.cmp(&ad).then_with(|| {
+            let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let bn = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            an.to_lowercase().cmp(&bn.to_lowercase())
+        })
+    });
+    list.truncate(PREVIEW_DIR_LIMIT);
+    list
+}
+
+/// 把相对路径解析到工作区根，拒绝越界与不存在
+fn resolve_preview(root: &std::path::Path, rel: &str) -> Result<std::path::PathBuf, String> {
+    let rel = rel.trim();
+    let target = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        let p = std::path::Path::new(rel);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    };
+    let canonical = target.canonicalize().map_err(|_| "路径不存在".to_string())?;
+    if !canonical.starts_with(root) {
+        return Err("只允许预览工作区内的路径".to_string());
+    }
+    Ok(canonical)
+}
+
+/// 工作区内的只读预览：目录列表 / 图片 / Markdown / HTML / diff / 文本
+#[tauri::command]
+pub fn app_preview(path: Option<String>) -> Value {
+    use base64::Engine;
+
+    let raw = path.unwrap_or_default();
+    let Some(root) = preview_root() else {
+        return json!({ "error": "没有可用的工作区目录" });
+    };
+    let canonical = match resolve_preview(&root, &raw) {
+        Ok(p) => p,
+        Err(e) => return json!({ "error": e }),
+    };
+    let show = canonical
+        .strip_prefix(&root)
+        .unwrap_or(&canonical)
+        .to_string_lossy()
+        .to_string();
+    let show = if show.is_empty() { ".".to_string() } else { show };
+    let name = canonical
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| show.clone());
+
+    let Ok(meta) = std::fs::metadata(&canonical) else {
+        return json!({ "error": "无法读取路径" });
+    };
+
+    if meta.is_dir() {
+        let entries = preview_entries(&root, &canonical);
+        return json!({
+            "kind": "dir",
+            "path": show,
+            "name": name,
+            "entries": entries,
+        });
+    }
+
+    let kind = preview_kind(&canonical);
+    if kind == "image" {
+        if meta.len() > PREVIEW_IMAGE_LIMIT {
+            return json!({ "error": "图片超过 8MB，未加载" });
+        }
+        let Ok(buf) = std::fs::read(&canonical) else {
+            return json!({ "error": "无法读取图片" });
+        };
+        let ext = canonical
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+        return json!({
+            "kind": "image",
+            "path": show,
+            "name": name,
+            "size": meta.len(),
+            "dataUrl": format!("data:{};base64,{}", preview_mime(&ext), b64),
+        });
+    }
+
+    let Ok(buf) = std::fs::read(&canonical) else {
+        return json!({ "error": "无法读取文件" });
+    };
+    if buf.iter().take(8192).any(|b| *b == 0) {
+        return json!({ "error": "二进制文件暂不支持预览" });
+    }
+    let total = buf.len();
+    let cut = total.min(PREVIEW_TEXT_LIMIT);
+    let text = match std::str::from_utf8(&buf[..cut]) {
+        Ok(t) => t.to_string(),
+        Err(e) => String::from_utf8_lossy(&buf[..e.valid_up_to()]).to_string(),
+    };
+    json!({
+        "kind": kind,
+        "path": show,
+        "name": name,
+        "size": total,
+        "truncated": total > cut,
+        "content": text,
+    })
+}
+
 #[tauri::command]
 pub fn open_external(url: Option<String>) -> Value {
     util::open_external(url.as_deref().unwrap_or(""));
@@ -244,4 +438,50 @@ pub fn window_close(window: WebviewWindow) -> Value {
 #[tauri::command]
 pub fn window_is_maximized(window: WebviewWindow) -> Value {
     json!({ "maximized": window.is_maximized().unwrap_or(false) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("silo-preview-{}-{}", tag, util::hex_id(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn preview_resolves_inside_root_only() {
+        let root = tmp("root");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.txt"), "hi").unwrap();
+        let outside = tmp("outside");
+        std::fs::write(outside.join("b.txt"), "no").unwrap();
+
+        assert!(resolve_preview(&root, "sub/a.txt").is_ok());
+        assert!(resolve_preview(&root, "").is_ok());
+        assert_eq!(resolve_preview(&root, "missing.txt").unwrap_err(), "路径不存在");
+        let rel = format!(
+            "../{}/b.txt",
+            outside.file_name().unwrap().to_string_lossy()
+        );
+        assert_eq!(
+            resolve_preview(&root, &rel).unwrap_err(),
+            "只允许预览工作区内的路径"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn preview_classifies_by_extension() {
+        use std::path::Path;
+        assert_eq!(preview_kind(Path::new("a.md")), "markdown");
+        assert_eq!(preview_kind(Path::new("a.HTML")), "html");
+        assert_eq!(preview_kind(Path::new("a.diff")), "diff");
+        assert_eq!(preview_kind(Path::new("a.png")), "image");
+        assert_eq!(preview_kind(Path::new("a.rs")), "text");
+    }
 }

@@ -15,7 +15,14 @@ fn render_plan(plan: &[Value]) -> String {
         .map(|(i, t)| {
             let title = t.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let detail = t.get("detail").and_then(|v| v.as_str()).unwrap_or("");
-            let mark = if t.get("state").and_then(|v| v.as_str()) == Some("done") { "x" } else { " " };
+            let skipped = t.get("skipped").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mark = if t.get("state").and_then(|v| v.as_str()) == Some("done") {
+                "x"
+            } else if skipped {
+                "-"
+            } else {
+                " "
+            };
             if detail.is_empty() {
                 format!("{}. [{}] {}", i + 1, mark, title)
             } else {
@@ -129,6 +136,8 @@ pub fn todo(args: &Value, plan: &mut Vec<Value>) -> (Outcome, bool) {
             "state": "pending",
             "criteria": text("criteria").chars().take(500).collect::<String>(),
             "detail": text("detail").chars().take(2000).collect::<String>(),
+            "retries": 0,
+            "skipped": false,
         }));
         let short: String = title.chars().take(24).collect();
         return (
@@ -160,6 +169,8 @@ pub fn todo(args: &Value, plan: &mut Vec<Value>) -> (Outcome, bool) {
     }
     if action == "done" {
         plan[index]["state"] = json!("done");
+        plan[index]["skipped"] = json!(false);
+        plan[index]["retries"] = json!(0);
         return (Outcome::new(true, "已勾选", render_plan(plan)), true);
     }
     if action == "update" {
@@ -173,12 +184,51 @@ pub fn todo(args: &Value, plan: &mut Vec<Value>) -> (Outcome, bool) {
         if let Some(v) = args.get("detail").and_then(|v| v.as_str()) {
             plan[index]["detail"] = json!(v.chars().take(2000).collect::<String>());
         }
+        let mut skipped_now = false;
         if let Some(v) = args.get("state").and_then(|v| v.as_str()) {
             if STATES.contains(&v) {
+                let already_skipped = plan[index].get("skipped").and_then(|s| s.as_bool()).unwrap_or(false);
+                if already_skipped && v != "done" {
+                    return (
+                        Outcome::err(
+                            "该项已跳过",
+                            format!("错误：该项已达重试上限并被跳过，不能再改为 {}。", v),
+                        ),
+                        false,
+                    );
+                }
+                if v == "blocked" {
+                    let reason = plan[index]
+                        .get("detail")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if reason.is_empty() {
+                        return (
+                            Outcome::err(
+                                "缺少阻塞原因",
+                                "错误：state=blocked 必须在 detail 里写明阻塞原因。",
+                            ),
+                            false,
+                        );
+                    }
+                    let retries = plan[index].get("retries").and_then(|x| x.as_u64()).unwrap_or(0) + 1;
+                    plan[index]["retries"] = json!(retries);
+                    if retries >= 3 {
+                        plan[index]["skipped"] = json!(true);
+                        let detail = plan[index]["detail"].as_str().unwrap_or("").to_string();
+                        plan[index]["detail"] = json!(format!("{}（连续阻塞 {} 次，已跳过）", detail, retries));
+                        skipped_now = true;
+                    }
+                } else {
+                    plan[index]["retries"] = json!(0);
+                }
                 plan[index]["state"] = json!(v);
             }
         }
-        return (Outcome::new(true, "已更新", render_plan(plan)), true);
+        let summary = if skipped_now { "已跳过（连续阻塞 3 次）" } else { "已更新" };
+        return (Outcome::new(true, summary, render_plan(plan)), true);
     }
 
     (
@@ -252,4 +302,55 @@ pub fn log_read_tool(args: &Value, session_id: &str) -> Outcome {
         format!("{}/{} 条", res.lines.len(), res.total),
         format!("日志路径：{}\n{}", path, res.lines.join("\n")),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add_one(plan: &mut Vec<Value>) {
+        let (out, changed) = todo(&json!({ "action": "add", "title": "写入文件" }), plan);
+        assert!(out.ok && changed);
+    }
+
+    #[test]
+    fn blocked_without_reason_is_rejected() {
+        let mut plan = Vec::new();
+        add_one(&mut plan);
+        let (out, changed) = todo(&json!({ "action": "update", "id": "1", "state": "blocked" }), &mut plan);
+        assert!(!out.ok, "没有 detail 应被拒绝");
+        assert!(!changed);
+        assert_eq!(plan[0]["state"], json!("pending"));
+    }
+
+    #[test]
+    fn consecutive_blocked_skips_after_three() {
+        let mut plan = Vec::new();
+        add_one(&mut plan);
+        for n in 1..=3 {
+            let (out, _) = todo(
+                &json!({ "action": "update", "id": "1", "state": "blocked", "detail": "缺少凭据" }),
+                &mut plan,
+            );
+            assert!(out.ok, "第 {} 次阻塞应记录", n);
+        }
+        assert_eq!(plan[0]["retries"], json!(3));
+        assert_eq!(plan[0]["skipped"], json!(true));
+
+        let (out, _) = todo(&json!({ "action": "update", "id": "1", "state": "in_progress" }), &mut plan);
+        assert!(!out.ok, "已跳过的项不能再回到进行中");
+
+        let (out, _) = todo(&json!({ "action": "done", "id": "1" }), &mut plan);
+        assert!(out.ok, "仍允许手动勾选完成");
+    }
+
+    #[test]
+    fn in_progress_resets_retries() {
+        let mut plan = Vec::new();
+        add_one(&mut plan);
+        todo(&json!({ "action": "update", "id": "1", "state": "blocked", "detail": "临时失败" }), &mut plan);
+        assert_eq!(plan[0]["retries"], json!(1));
+        todo(&json!({ "action": "update", "id": "1", "state": "in_progress" }), &mut plan);
+        assert_eq!(plan[0]["retries"], json!(0), "重新推进后应重置连续阻塞计数");
+    }
 }

@@ -21,7 +21,7 @@ pub const PREPARE_PROMPT: &str = "【准备阶段】
 你在正式回答前先做准备工作，最终答复会在下一阶段展示给用户。
 需要最新信息、事实核验或外部资料时，调用 web_search；需要深入阅读某个页面时，调用 fetch_page。
 可以多轮检索和思考，并自行判断资料是否足够；资料足够后直接给出最终答复，不要在答复里复述工具调用细节。
-当前是轻任务流程：没有终端与文件工具。不要声称已经点击、输入、打开或修改了本机任何东西；需要改动本机时告知用户先提出具体任务。";
+当前模型不支持原生工具调用，本机操作工具未开放；不要声称已经点击、输入、打开或修改了本机任何东西。";
 
 pub const ANSWER_PROMPT: &str = "【回答阶段】
 准备结束。请基于以上思考与工具结果，直接给用户最终答复。
@@ -48,6 +48,167 @@ pub fn web_search_tool() -> Value {
             }
         }
     })
+}
+
+/* ---------------- 开工前的工具规划 ---------------- */
+
+/// 开工前由模型挑选本次任务需要的工具；结果随 session 保存，续跑时复用。
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ToolPlan {
+    /// 能力工具：terminal / web_search / fetch_page / log_read
+    pub tools: Vec<String>,
+    /// 是否需要 todo 计划（true 时会附带 todo 与 deliver 工具）
+    pub todo: bool,
+    pub reason: String,
+    pub at: u64,
+}
+
+impl ToolPlan {
+    pub fn has(&self, name: &str) -> bool {
+        self.tools.iter().any(|t| t == name)
+    }
+}
+
+/// 配置允许开放的完整工具集合（不含 todo / deliver，它们由 `todo` 开关决定）
+pub fn allowed_capability_tools(terminal_enabled: bool, web_search_enabled: bool) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if web_search_enabled {
+        v.push("web_search");
+        v.push("fetch_page");
+    }
+    if terminal_enabled {
+        v.push("terminal");
+        v.push("log_read");
+    }
+    v
+}
+
+fn tool_catalog_text(allowed: &[&str]) -> String {
+    let describe = |name: &str| match name {
+        "terminal" => "terminal：在审批过的工作区执行命令、读写文件、运行测试（写操作需人工审批）",
+        "web_search" => "web_search：联网搜索最新信息",
+        "fetch_page" => "fetch_page：读取指定网页的正文",
+        "log_read" => "log_read：检索本任务的审计日志",
+        _ => "",
+    };
+    allowed
+        .iter()
+        .map(|n| format!("- {}", describe(n)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 只保留配置允许、且去重后的工具名；未知工具一律丢弃
+pub fn normalize_tool_plan(
+    raw: Option<&Value>,
+    terminal_enabled: bool,
+    web_search_enabled: bool,
+) -> ToolPlan {
+    let allowed = allowed_capability_tools(terminal_enabled, web_search_enabled);
+    let mut plan = ToolPlan::default();
+    if let Some(Value::Object(o)) = raw {
+        if let Some(arr) = o.get("tools").and_then(|v| v.as_array()) {
+            for t in arr {
+                if let Some(s) = t.as_str() {
+                    if allowed.contains(&s) && !plan.tools.iter().any(|x| x == s) {
+                        plan.tools.push(s.to_string());
+                    }
+                }
+            }
+        }
+        plan.todo = o.get("todo").and_then(|v| v.as_bool()).unwrap_or(false);
+        plan.reason = o
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect();
+        plan.at = o.get("at").and_then(|v| v.as_u64()).unwrap_or(0);
+    }
+    plan
+}
+
+/// 规划失败时的兜底：开放当前可用的全部工具
+pub fn fallback_tool_plan(terminal_enabled: bool, web_search_enabled: bool) -> ToolPlan {
+    ToolPlan {
+        tools: allowed_capability_tools(terminal_enabled, web_search_enabled)
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        todo: terminal_enabled,
+        reason: "工具规划失败，按全量可用工具执行".to_string(),
+        at: crate::util::now_ms(),
+    }
+}
+
+/// 开工前的一次低温调用：返回本次要开放的工具与是否需要 todo。
+/// 纯闲聊 / 无可用工具时直接返回空规划，不额外打扰模型。
+pub async fn plan_tools(
+    cfg: &Config,
+    history: &[Value],
+    web_search_enabled: bool,
+    cancel: &Cancel,
+) -> Result<ToolPlan, PErr> {
+    let allowed = allowed_capability_tools(cfg.terminal_enabled, web_search_enabled);
+    if allowed.is_empty() {
+        return Ok(ToolPlan::default());
+    }
+    let start = history.len().saturating_sub(6);
+    let recent = history[start..]
+        .iter()
+        .map(|m| {
+            let role = if m.get("role").and_then(|v| v.as_str()) == Some("user") { "用户" } else { "助手" };
+            let content: String = m.get("content").and_then(|v| v.as_str()).unwrap_or("").chars().take(600).collect();
+            format!("{}：{}", role, content)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let system = format!(
+        "你是工具规划器。用户马上要开始一次任务，你只负责判断这次需要开放哪些工具、是否需要 todo 计划。\n\
+可用工具：\n{}\n\n\
+todo=true 时会自动附带 todo 与 deliver 工具（用于建立多步计划）。\n\
+只输出一个 JSON 对象，不要 Markdown、不要解释：{{\"tools\":[\"...\"],\"todo\":true,\"reason\":\"不超过 40 字\"}}\n\
+规则：\n\
+- 只选这次任务真正需要的工具；纯闲聊、知识问答可以不选任何工具。\n\
+- 需要查看或修改本机文件、运行命令、跑测试时选 terminal。\n\
+- 需要最新信息或事实核验时选 web_search；需要读网页原文时加 fetch_page。\n\
+- 预计 3 步以上、或需要跟踪多个子任务时 todo=true；一步就能答完的 todo=false。\n\
+- tools 只能从上面列出的名字里选。",
+        tool_catalog_text(&allowed)
+    );
+
+    let mut payload = json!({
+        "model": helper_model(cfg),
+        "stream": false,
+        "temperature": 0,
+        "max_tokens": 300,
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": recent },
+        ],
+    });
+    cfg.apply_thinking(&mut payload);
+
+    let res = request_json(cfg, &payload, cancel, 30_000).await?;
+    let text = crate::provider::message_content(&res);
+    let mut plan = match extract_json_object(&text) {
+        Some(obj) => normalize_tool_plan(Some(&obj), cfg.terminal_enabled, web_search_enabled),
+        None => fallback_tool_plan(cfg.terminal_enabled, web_search_enabled),
+    };
+    if plan.at == 0 {
+        plan.at = crate::util::now_ms();
+    }
+    if plan.reason.is_empty() {
+        plan.reason = if plan.tools.is_empty() && !plan.todo {
+            "直接作答，不需要工具".to_string()
+        } else {
+            "由模型按任务选择".to_string()
+        };
+    }
+    Ok(plan)
 }
 
 pub fn fetch_page_tool() -> Value {
@@ -116,7 +277,7 @@ pub async fn plan_queries(cfg: &Config, history: &[Value], cancel: &Cancel) -> R
         .unwrap_or("")
         .to_string();
 
-    let payload = json!({
+    let mut payload = json!({
         "model": helper_model(cfg),
         "stream": false,
         "temperature": 0,
@@ -129,6 +290,7 @@ pub async fn plan_queries(cfg: &Config, history: &[Value], cancel: &Cancel) -> R
             { "role": "user", "content": format!("对话上下文：\n{}\n\n请为最后一条用户消息生成查询词。", recent) }
         ]
     });
+    cfg.apply_thinking(&mut payload);
 
     match request_json(cfg, &payload, cancel, 30000).await {
         Ok(json) => {
@@ -182,14 +344,52 @@ fn extract_json_object(text: &str) -> Option<Value> {
     serde_json::from_str::<Value>(&text[start..=end]).ok()
 }
 
-/// 轻任务跑完后记一笔审计
-pub fn log_light_run(session_id: &str, task: &str, web_search: bool) {
+/// 不支持原生工具调用的模型跑完后记一笔审计
+pub fn log_direct_run(session_id: &str, task: &str, web_search: bool) {
     append_log(
         session_id,
         &json!({
-            "kind": "light-run",
+            "kind": "direct-run",
             "task": task.chars().take(4000).collect::<String>(),
             "webSearch": web_search,
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_plan_filters_unknown_and_disabled_tools() {
+        let raw = json!({
+            "tools": ["terminal", "magic", "web_search", "terminal", "log_read"],
+            "todo": true,
+            "reason": "要跑命令",
+        });
+        let plan = normalize_tool_plan(Some(&raw), true, false);
+        assert_eq!(plan.tools, vec!["terminal", "log_read"]);
+        assert!(plan.todo);
+
+        let plan = normalize_tool_plan(Some(&raw), false, true);
+        assert_eq!(plan.tools, vec!["web_search"]);
+    }
+
+    #[test]
+    fn tool_plan_from_garbage_is_empty() {
+        let plan = normalize_tool_plan(Some(&json!("not an object")), true, true);
+        assert!(plan.tools.is_empty());
+        assert!(!plan.todo);
+    }
+
+    #[test]
+    fn fallback_plan_opens_available_tools() {
+        let plan = fallback_tool_plan(true, true);
+        assert!(plan.has("terminal"));
+        assert!(plan.has("web_search"));
+        assert!(plan.todo);
+        let none = fallback_tool_plan(false, false);
+        assert!(none.tools.is_empty());
+        assert!(!none.todo);
+    }
 }

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>sui · keyboard tests</title>
+<link rel="stylesheet" href="../sui.tokens.css">
+<link rel="stylesheet" href="../sui.css">
+<style>
+  body { margin: 0; padding: 24px 32px; background: var(--bg); color: var(--text); font: 13px/1.6 var(--font); }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  #summary { font-weight: 600; margin: 10px 0 14px; }
+  #summary.ok { color: var(--ok); }
+  #summary.bad { color: var(--danger); }
+  #results { margin: 0; padding: 0; list-style: none; max-width: 860px; }
+  #results li { padding: 5px 10px; border-bottom: 1px solid var(--stroke); display: flex; gap: 10px; }
+  #results li .tag { flex: none; font-weight: 600; width: 44px; }
+  #results li.pass .tag { color: var(--ok); }
+  #results li.fail .tag { color: var(--danger); }
+  #results li .err { color: var(--danger); }
+  #sandbox { margin-top: 22px; padding: 12px; border: 1px dashed var(--stroke-strong); border-radius: 8px; min-height: 40px; }
+</style>
+</head>
+<body>
+<h1>sui 键盘交互回归测试</h1>
+<div id="summary">运行中…</div>
+<ul id="results"></ul>
+<div id="sandbox" aria-label="测试沙箱"></div>
+<script src="../dist/sui.js"></script>
+<script src="suite.js"></script>
+</body>
+</html>
