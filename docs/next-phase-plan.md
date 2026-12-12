@@ -1,5 +1,7 @@
 # Silo 下一阶段计划
 
+> **2026-12-12 重设计**：工具面收敛为 `todo / terminal / canvas` 三个，网页/日志/状态文档并入对应工具，B2「Canvas 只读」由 `docs/agent-workspace-redesign.md` 的分屏 Canvas 体系替代；本文 A1/A3/A4 语义继续有效。
+>
 > 制定日期：2026-12-07
 > 依据：`软件的规划与大致设计.txt`(v2)、`docs/inconsistencies-planning-migration.md` 的差距核验。
 > 原则：先用最小改动补齐 P0 的四条交互语义（不动 UI 骨架、不破坏 prompt 前缀缓存），再做 P1 交付质量，P2 与文档修复穿插进行。
@@ -153,7 +155,6 @@ flowchart LR
 
 - **GUI 工具**（点按钮 / 读屏）：先修正 README 预期，或评估 UIA / 截图点击；
 - **并行任务**、**工具检索**：按 v2「P2 判据」，在对照实验有正向数据前不引入；
-- **压缩质量评测**：`bench/` 加 LLM judge 半自动评估，替换只算成本的历史脚本。
 
 ---
 

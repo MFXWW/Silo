@@ -1,0 +1,9 @@
+{
+  "name": "docs-links",
+  "version": "0.1.0",
+  "private": true,
+  "description": "测试用例：文档相对链接、锚点与更新日志顺序检查",
+  "scripts": {
+    "test": "node tools/check-docs.js"
+  }
+}

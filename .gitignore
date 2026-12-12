@@ -6,3 +6,7 @@ tmp-*.png
 src-tauri/target/
 src-tauri/gen/
 src-tauri/*.exe
+cases/tmp/
+cases/export/
+__pycache__/
+test_workingarea/

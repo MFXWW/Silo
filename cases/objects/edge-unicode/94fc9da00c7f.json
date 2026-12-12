@@ -1,0 +1,124 @@
+{
+    "schema":  1,
+    "tool":  "silo-cases",
+    "case":  "edge-unicode",
+    "version":  "94fc9da00c7f",
+    "hash":  "94fc9da00c7f1ce9abf822eba8d061d53878ce11a4af7e6985b0b1a931dc81c7",
+    "at":  "2026-12-12T19:53:24+08:00",
+    "source":  "D:\\Silo\\samples\\edge-unicode",
+    "message":  "中文/空格/深层/二进制路径与默认排除规则",
+    "tags":  [
+                 "controller",
+                 "edge"
+             ],
+    "bytes":  3885,
+    "files":  [
+                  {
+                      "path":  "README.md",
+                      "size":  663,
+                      "sha256":  "547fae2ad39487828d359dffb52f44eaa619ec4510e6b33e8c3a5d27464d5145"
+                  },
+                  {
+                      "path":  "a/b/c/d/e/f/g/h/deep.txt",
+                      "size":  9,
+                      "sha256":  "7a61ee7b206e52fcbac2cbbb858393776d5efd0cbe873e66bdf64f519cf8fbea"
+                  },
+                  {
+                      "path":  "assets/blob.bin",
+                      "size":  256,
+                      "sha256":  "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"
+                  },
+                  {
+                      "path":  "assets/图 1.txt",
+                      "size":  58,
+                      "sha256":  "e48202328a5d96ea5e269dcf9288616fea3edb487561ba39935a5367e823fbf1"
+                  },
+                  {
+                      "path":  "docs/设计 说明.md",
+                      "size":  202,
+                      "sha256":  "6536c2e8fc8d99d7be373c718ee24160b7d3e95254d044242120fc3d43b1d340"
+                  },
+                  {
+                      "path":  "many/file-01.txt",
+                      "size":  9,
+                      "sha256":  "a04a0c27c1fb2927c1c960a47066e2158e5050551e77fa6d298cda5b0fdcb41a"
+                  },
+                  {
+                      "path":  "many/file-02.txt",
+                      "size":  9,
+                      "sha256":  "4a9d302c7f2943e46d1e1107c5edfa9959db7bc3954384406984b0a272312a08"
+                  },
+                  {
+                      "path":  "many/file-03.txt",
+                      "size":  9,
+                      "sha256":  "61fcd69d87c43f659689dca887e11f98e5abacd60a5f9f7b5bc712ae04917f81"
+                  },
+                  {
+                      "path":  "many/file-04.txt",
+                      "size":  9,
+                      "sha256":  "413f0aebb424f66f3f038ad906f361ba161fdddae939f5cc0eb54f365ef5aea7"
+                  },
+                  {
+                      "path":  "many/file-05.txt",
+                      "size":  9,
+                      "sha256":  "5d13a55990b831eb287f1f909d64cd366ca27223296379027515fe5dd3672126"
+                  },
+                  {
+                      "path":  "many/file-06.txt",
+                      "size":  9,
+                      "sha256":  "5ce0b1c45bad57b5b6cb094dccbb72eb8602dc71530656d01c38e847382e1a67"
+                  },
+                  {
+                      "path":  "many/file-07.txt",
+                      "size":  9,
+                      "sha256":  "761ef7d3b97ee5b807b2ece5c90b0511af92b7bab0049d5956c7eed7e3301e71"
+                  },
+                  {
+                      "path":  "many/file-08.txt",
+                      "size":  9,
+                      "sha256":  "522ff2146b887295a4dd779fec5fe50d5bc12483f74321dff80d7463538f397e"
+                  },
+                  {
+                      "path":  "many/file-09.txt",
+                      "size":  9,
+                      "sha256":  "3e7d6c3791126b2efcefb943e6012fc42f531f91258ea2ad4e2d699dff276c97"
+                  },
+                  {
+                      "path":  "many/file-10.txt",
+                      "size":  9,
+                      "sha256":  "64e207469e7cec1db8c460cdb629c95ee1bc23dcf76521d233463662f566c2ee"
+                  },
+                  {
+                      "path":  "many/file-11.txt",
+                      "size":  9,
+                      "sha256":  "07ec435a091e69ff87535a01b39734dd240f2af146c3a07cad66a2b16049c8f1"
+                  },
+                  {
+                      "path":  "many/file-12.txt",
+                      "size":  9,
+                      "sha256":  "26fcea7abcf4c6bae5a793bc6e4a5155efc4b9c7de5a46d709d86c1cafa451e4"
+                  },
+                  {
+                      "path":  "package.json",
+                      "size":  258,
+                      "sha256":  "103888bac3130d8cfa398105c291f536675beb16eca249d8530f8d5db969980d"
+                  },
+                  {
+                      "path":  "src/中文模块.js",
+                      "size":  179,
+                      "sha256":  "1522643c9944d523631d6df3721f48360c57082fa8c32155be827c5b01a80cb7"
+                  },
+                  {
+                      "path":  "tools/expect.js",
+                      "size":  2152,
+                      "sha256":  "06f0db42b72e1a21b1fc27dd07b6196ba1fdcbf049a5dbda7eb403afd474f162"
+                  }
+              ],
+    "zipSha256":  "0f7f8bdecbe8912f6fb65e1cf9ac6149b93ea773bd6ae063a5ac1554943ddbfd",
+    "exclude":  {
+                    "default":  true,
+                    "patterns":  [
+
+                                 ]
+                }
+}

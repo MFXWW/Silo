@@ -90,6 +90,9 @@
       approve: function (runId, stepId, approved) {
         return call('agent_approve', { runId: runId, stepId: stepId, approved: !!approved }, { ok: false });
       },
+      notify: function (payload) {
+        return call('agent_notify', { payload: payload || {} }, { runId: '' });
+      },
       onEvent: function (cb) {
         if (typeof cb !== 'function' || typeof listen !== 'function') return function () {};
         var un = null;
@@ -135,6 +138,121 @@
       },
       preview: function (path) {
         return call('app_preview', { path: path || '' }, { error: '预览失败' });
+      },
+      openExternal: function (url) {
+        return call('open_external', { url: url || '' }, { ok: false });
+      },
+    },
+    canvas: {
+      list: function (sessionId) {
+        return call('canvas_list', { sessionId: sessionId || '' }, { layout: null, instances: [], types: [] });
+      },
+      open: function (sessionId, typeId, title, params) {
+        return call(
+          'canvas_open',
+          { sessionId: sessionId || '', typeId: typeId || '', title: title || '', params: params || {} },
+          { ok: false, error: '打开失败' }
+        );
+      },
+      close: function (sessionId, canvasId) {
+        return call('canvas_close', { sessionId: sessionId || '', canvasId: canvasId || '' }, { ok: false });
+      },
+      layout: function (sessionId, patch) {
+        return call('canvas_layout', { sessionId: sessionId || '', layout: patch || {} }, { ok: false });
+      },
+      focus: function (sessionId, canvasId) {
+        return this.layout(sessionId, { active: canvasId || '' });
+      },
+      set_state: function (sessionId, canvasId, nextState) {
+        return call(
+          'canvas_set_state',
+          { sessionId: sessionId || '', canvasId: canvasId || '', state: nextState || {} },
+          { ok: false }
+        );
+      },
+      get_state: function (sessionId, canvasId) {
+        return call('canvas_get_state', { sessionId: sessionId || '', canvasId: canvasId || '' }, { ok: false });
+      },
+      operate: function (sessionId, canvasId, op, args) {
+        return call(
+          'canvas_operate',
+          { sessionId: sessionId || '', canvasId: canvasId || '', op: op || '', args: args || {} },
+          { ok: false, error: '操作失败' }
+        );
+      },
+      op_result: function (reqId, result) {
+        return call('canvas_op_result', { reqId: reqId || '', result: result || {} }, { ok: false });
+      },
+      define: function (definition, fromDir) {
+        return call('canvas_define', { definition: definition || {}, fromDir: fromDir || '' }, { ok: false });
+      },
+      remove: function (typeId) {
+        return call('canvas_remove', { typeId: typeId || '' }, { ok: false });
+      },
+      user_event: function (sessionId, canvasId, action, detail) {
+        return call(
+          'canvas_user_event',
+          { sessionId: sessionId || '', canvasId: canvasId || '', action: action || '', detail: detail || '' },
+          { ok: false }
+        );
+      },
+      onEvent: function (cb) {
+        if (typeof cb !== 'function' || typeof listen !== 'function') return function () {};
+        var un = null;
+        try {
+          Promise.resolve(
+            listen('canvas-event', function (e) {
+              cb(e && e.payload);
+            })
+          )
+            .then(function (fn) {
+              un = fn;
+            })
+            .catch(function () {});
+        } catch (err) {
+          /* 忽略 */
+        }
+        return function () {
+          if (typeof un === 'function') un();
+        };
+      },
+    },
+    terminal: {
+      list: function (silo) {
+        return call('terminal_list', { silo: silo || '' }, { sessions: [] });
+      },
+      open: function (silo, name, cwd, shell) {
+        return call(
+          'terminal_open',
+          { silo: silo || '', name: name || 'user', cwd: cwd || '', shell: shell || 'cmd' },
+          { ok: false }
+        );
+      },
+      exec: function (silo, session, command, timeoutSec) {
+        return call(
+          'terminal_exec',
+          { silo: silo || '', session: session || '', command: command || '', timeoutSec: timeoutSec || 120 },
+          { ok: false }
+        );
+      },
+      run: function (silo, session, command) {
+        return call('terminal_run', { silo: silo || '', session: session || '', command: command || '' }, { ok: false });
+      },
+      read: function (silo, session, cursor, limit, maxChars) {
+        return call(
+          'terminal_read',
+          { silo: silo || '', session: session || '', cursor: cursor, limit: limit, maxChars: maxChars },
+          { ok: false }
+        );
+      },
+      write: function (silo, session, text) {
+        return call('terminal_write', { silo: silo || '', session: session || '', text: text || '' }, { ok: false });
+      },
+      status: function (silo, session) {
+        return call('terminal_status', { silo: silo || '', session: session || '' }, { ok: false });
+      },
+      kill: function (silo, session) {
+        return call('terminal_kill', { silo: silo || '', session: session || '' }, { ok: false });
       },
     },
   };

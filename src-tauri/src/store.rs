@@ -72,12 +72,28 @@ pub fn normalize_progress(raw: Option<&Value>) -> Value {
         "hypotheses": f("hypotheses", 2000),
         "assumptions": f("assumptions", 4000),
         "clarify": f("clarify", 4000),
+        "evidence": obj
+            .get("evidence")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str())
+                    .take(40)
+                    .map(|s| s.chars().take(500).collect::<String>())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
     })
 }
 
-/// 每个会话的开工前工具规划；只保留已知工具名
+/// 每个会话的开工前工具规划；旧工具名映射到 canvas/terminal
 pub fn normalize_tool_plan(raw: Option<&Value>) -> Value {
-    const TOOLS: [&str; 4] = ["terminal", "web_search", "fetch_page", "log_read"];
+    let map = |s: &str| match s {
+        "canvas" => Some("canvas"),
+        "terminal" => Some("terminal"),
+        "web_search" | "fetch_page" | "log_read" => Some("canvas"),
+        _ => None,
+    };
     let obj = match raw {
         Some(Value::Object(o)) => o,
         _ => return Value::Null,
@@ -86,8 +102,10 @@ pub fn normalize_tool_plan(raw: Option<&Value>) -> Value {
     if let Some(arr) = obj.get("tools").and_then(|v| v.as_array()) {
         for t in arr {
             if let Some(s) = t.as_str() {
-                if TOOLS.contains(&s) && !tools.iter().any(|x| x == s) {
-                    tools.push(s.to_string());
+                if let Some(mapped) = map(s) {
+                    if !tools.iter().any(|x| x == mapped) {
+                        tools.push(mapped.to_string());
+                    }
                 }
             }
         }

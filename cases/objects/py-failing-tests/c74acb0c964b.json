@@ -1,0 +1,44 @@
+{
+    "schema":  1,
+    "tool":  "silo-cases",
+    "case":  "py-failing-tests",
+    "version":  "c74acb0c964b",
+    "hash":  "c74acb0c964b5ef1adfad2866aa65fe43e05e312a61f6ae6b0f9b40d7c3f82c7",
+    "at":  "2026-12-12T19:53:21+08:00",
+    "source":  "D:\\Silo\\samples\\py-failing-tests",
+    "message":  "calc.py 有 3 处 bug，单测 4 项失败",
+    "tags":  [
+                 "smoke",
+                 "python"
+             ],
+    "bytes":  1829,
+    "files":  [
+                  {
+                      "path":  "README.md",
+                      "size":  349,
+                      "sha256":  "7cab1eb694d496eda7625e6769321225dfe4e19b74ceebc84fdc541de3f564a8"
+                  },
+                  {
+                      "path":  "calc.py",
+                      "size":  493,
+                      "sha256":  "65f2e59d11f85268ac826bb9be8edee2637d87a39e9b2448282e4ff9d94ed06f"
+                  },
+                  {
+                      "path":  "run-tests.bat",
+                      "size":  71,
+                      "sha256":  "9b5ec110952a0a4f9d635fdbff605b2231d0f8af0b93105b80c22dd60a3dd779"
+                  },
+                  {
+                      "path":  "test_calc.py",
+                      "size":  916,
+                      "sha256":  "ea5351f456e4be5c1c65fdd03e7893084df96c7ac75e20aaf4d8e6709ca2feb7"
+                  }
+              ],
+    "zipSha256":  "30a38370109abc17b33d5348121e5492f9781fa625fecf3ffdc20cac95ad5464",
+    "exclude":  {
+                    "default":  true,
+                    "patterns":  [
+
+                                 ]
+                }
+}

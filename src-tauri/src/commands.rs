@@ -440,6 +440,316 @@ pub fn window_is_maximized(window: WebviewWindow) -> Value {
     json!({ "maximized": window.is_maximized().unwrap_or(false) })
 }
 
+/* ---------------- 画布 ---------------- */
+
+fn outcome_json(out: crate::agent::tools::Outcome) -> Value {
+    json!({
+        "ok": out.ok,
+        "summary": out.summary,
+        "content": out.content,
+        "evidence": out.evidence,
+    })
+}
+
+#[tauri::command]
+pub fn canvas_list(session_id: Option<String>) -> Value {
+    crate::hub::canvases().snapshot(session_id.as_deref().unwrap_or("task"))
+}
+
+#[tauri::command]
+pub fn canvas_open(
+    session_id: Option<String>,
+    type_id: Option<String>,
+    title: Option<String>,
+    params: Option<Value>,
+) -> Value {
+    let session = session_id.unwrap_or_else(|| "task".into());
+    let params = params.unwrap_or_else(|| json!({}));
+    match crate::hub::canvases().open(
+        &session,
+        type_id.as_deref().unwrap_or(""),
+        title.as_deref().unwrap_or(""),
+        &params,
+    ) {
+        Ok(v) => json!({ "ok": true, "canvas": v }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+pub fn canvas_close(session_id: Option<String>, canvas_id: Option<String>) -> Value {
+    let session = session_id.unwrap_or_else(|| "task".into());
+    match crate::hub::canvases().close(&session, canvas_id.as_deref().unwrap_or("")) {
+        Ok(v) => json!({ "ok": true, "result": v }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+pub fn canvas_layout(session_id: Option<String>, layout: Option<Value>) -> Value {
+    let session = session_id.unwrap_or_else(|| "task".into());
+    match crate::hub::canvases().set_layout(&session, &layout.unwrap_or_else(|| json!({}))) {
+        Ok(v) => json!({ "ok": true, "layout": v["layout"] }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+pub fn canvas_set_state(
+    session_id: Option<String>,
+    canvas_id: Option<String>,
+    state: Option<Value>,
+) -> Value {
+    let session = session_id.unwrap_or_else(|| "task".into());
+    match crate::hub::canvases().set_state(
+        &session,
+        canvas_id.as_deref().unwrap_or(""),
+        state.unwrap_or_else(|| json!({})),
+    ) {
+        Ok(v) => json!({ "ok": true, "result": v }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+pub fn canvas_get_state(session_id: Option<String>, canvas_id: Option<String>) -> Value {
+    let session = session_id.unwrap_or_else(|| "task".into());
+    match crate::hub::canvases().instance(&session, canvas_id.as_deref().unwrap_or("")) {
+        Some((_, c)) => json!({ "ok": true, "canvasId": c.id, "rev": c.rev, "state": c.state }),
+        None => json!({ "ok": false, "error": "找不到画布" }),
+    }
+}
+
+#[tauri::command]
+pub async fn canvas_operate(
+    session_id: Option<String>,
+    canvas_id: Option<String>,
+    op: Option<String>,
+    args: Option<Value>,
+) -> Value {
+    let session = session_id.unwrap_or_else(|| "task".into());
+    let cfg = config::get();
+    let cancel = Cancel::new();
+    let ctx = crate::canvas::OpCtx {
+        workspace: &cfg.workspace_dir,
+        web_search: true,
+        results: cfg.search_results,
+        pages: cfg.search_pages,
+        cancel: &cancel,
+    };
+    match crate::hub::canvases()
+        .operate(
+            &session,
+            canvas_id.as_deref().unwrap_or(""),
+            op.as_deref().unwrap_or(""),
+            &args.unwrap_or_else(|| json!({})),
+            &ctx,
+        )
+        .await
+    {
+        Ok(v) => json!({ "ok": true, "result": v }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+pub fn canvas_op_result(req_id: Option<String>, result: Option<Value>) -> Value {
+    let ok = crate::hub::canvases().settle(
+        req_id.as_deref().unwrap_or(""),
+        result.unwrap_or_else(|| json!({ "ok": false })),
+    );
+    json!({ "ok": ok })
+}
+
+#[tauri::command]
+pub fn canvas_define(
+    definition: Option<Value>,
+    from_dir: Option<String>,
+) -> Value {
+    let cfg = config::get();
+    match crate::hub::canvases().define(
+        &definition.unwrap_or_else(|| json!({})),
+        from_dir.as_deref().unwrap_or(""),
+        &cfg.workspace_dir,
+    ) {
+        Ok(v) => json!({ "ok": true, "type": v }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+pub fn canvas_remove(type_id: Option<String>) -> Value {
+    match crate::hub::canvases().remove_type(type_id.as_deref().unwrap_or("")) {
+        Ok(v) => json!({ "ok": true, "result": v }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+pub fn canvas_user_event(
+    session_id: Option<String>,
+    canvas_id: Option<String>,
+    action: Option<String>,
+    detail: Option<String>,
+) -> Value {
+    crate::hub::canvases().push_user_event(
+        session_id.as_deref().unwrap_or("task"),
+        canvas_id.as_deref().unwrap_or(""),
+        action.as_deref().unwrap_or(""),
+        detail.as_deref().unwrap_or(""),
+    );
+    json!({ "ok": true })
+}
+
+/* ---------------- 终端 ---------------- */
+
+async fn terminal_call(silo: Option<String>, args: Value) -> Value {
+    let cfg = config::get();
+    let sid = silo.unwrap_or_else(|| "task".into());
+    let envs = [
+        ("SILO_SESSION_ID".to_string(), sid.clone()),
+        (
+            "SILO_LOG_DIR".to_string(),
+            paths::logs_dir().to_string_lossy().to_string(),
+        ),
+    ];
+    let out = crate::terminal::execute(
+        &args,
+        &cfg.workspace_dir,
+        &sid,
+        cfg.terminal_timeout,
+        &Cancel::new(),
+        &envs,
+    )
+    .await;
+    outcome_json(out)
+}
+
+#[tauri::command]
+pub async fn terminal_open(
+    silo: Option<String>,
+    name: Option<String>,
+    cwd: Option<String>,
+    shell: Option<String>,
+) -> Value {
+    terminal_call(
+        silo,
+        json!({
+            "action": "open",
+            "name": name.unwrap_or_else(|| "user".into()),
+            "cwd": cwd.unwrap_or_default(),
+            "shell": shell.unwrap_or_else(|| "cmd".into()),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn terminal_list(silo: Option<String>) -> Value {
+    let sid = silo.unwrap_or_else(|| "task".into());
+    json!({ "sessions": crate::hub::terminals().list_for(&sid) })
+}
+
+#[tauri::command]
+pub async fn terminal_exec(
+    silo: Option<String>,
+    session: Option<String>,
+    command: Option<String>,
+    timeout_sec: Option<f64>,
+) -> Value {
+    terminal_call(
+        silo,
+        json!({
+            "action": "exec",
+            "session": session.unwrap_or_default(),
+            "command": command.unwrap_or_default(),
+            "timeoutSec": timeout_sec.unwrap_or(120.0),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn terminal_run(
+    silo: Option<String>,
+    session: Option<String>,
+    command: Option<String>,
+) -> Value {
+    terminal_call(
+        silo,
+        json!({
+            "action": "run",
+            "session": session.unwrap_or_default(),
+            "command": command.unwrap_or_default(),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn terminal_read(
+    silo: Option<String>,
+    session: Option<String>,
+    cursor: Option<f64>,
+    limit: Option<f64>,
+    max_chars: Option<f64>,
+) -> Value {
+    terminal_call(
+        silo,
+        json!({
+            "action": "read",
+            "session": session.unwrap_or_default(),
+            "cursor": cursor,
+            "limit": limit,
+            "maxChars": max_chars,
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn terminal_write(
+    silo: Option<String>,
+    session: Option<String>,
+    text: Option<String>,
+) -> Value {
+    terminal_call(
+        silo,
+        json!({
+            "action": "write",
+            "session": session.unwrap_or_default(),
+            "text": text.unwrap_or_default(),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn terminal_status(silo: Option<String>, session: Option<String>) -> Value {
+    terminal_call(
+        silo,
+        json!({ "action": "status", "session": session.unwrap_or_default() }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn terminal_kill(silo: Option<String>, session: Option<String>) -> Value {
+    terminal_call(
+        silo,
+        json!({ "action": "kill", "session": session.unwrap_or_default() }),
+    )
+    .await
+}
+
+/// 空闲时由前端唤醒一轮续跑（例如用户提交了表单）
+#[tauri::command]
+pub fn agent_notify(app: AppHandle, state: State<'_, AppState>, payload: Option<Value>) -> Value {
+    let mut p = payload.unwrap_or_else(|| json!({}));
+    p["resume"] = json!("continue");
+    spawn_agent_run(&app, state.inner(), p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

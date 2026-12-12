@@ -1,0 +1,10 @@
+{
+  "name": "broken-import",
+  "version": "0.1.0",
+  "private": true,
+  "description": "测试用例：require 路径写错，npm test 直接启动失败",
+  "scripts": {
+    "test": "node --test",
+    "start": "node src/index.js"
+  }
+}

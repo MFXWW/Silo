@@ -587,12 +587,28 @@ html[data-theme="dark"] .scrim { background: rgba(0, 0, 0, 0.36); }
 
 .session-item .del {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 22px;
   height: 22px;
   border-radius: var(--r-sm);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
   color: var(--muted);
   opacity: 0;
   transition: opacity var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+/* 二次确认态：文字变长，宽度自适应，避免「确/认」竖排换行 */
+.session-item .del.is-armed {
+  width: auto;
+  min-width: 22px;
+  padding: 0 7px;
+  opacity: 1;
+  background: var(--hover);
+  color: var(--danger);
 }
 
 .session-item:hover .del,

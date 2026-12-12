@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{json, Map, Value};
@@ -11,11 +12,10 @@ use crate::util::now_ms;
 use super::engine::{run_round, Emit};
 use super::events::t;
 use super::policy;
-use super::prompt::{fetch_page_tool, helper_model, tool_title, web_search_tool, ToolPlan};
+use super::prompt::{helper_model, tool_title, ToolPlan};
 use super::state::{append_log, state_doc};
-use super::tools::{state_tools, terminal, Outcome};
+use super::tools::{state_tools, Outcome};
 
-const MAX_STEPS: usize = 24;
 const MAX_TOOL_ROUNDS: usize = 6;
 const MAX_CLARIFY_QUESTIONS: usize = 3;
 
@@ -27,18 +27,28 @@ const CLARIFY_PROMPT: &str = "【澄清】你要判断用户任务里有没有�
 const PHASE_PROMPT: &str = "【工作阶段】
 你在执行一个任务。以下是持续更新的状态文档，它是你唯一的上下文依据。
 规则：
-- 需要多步推进时用 todo 建立计划，并给每项写可判定的完成标准；每完成一项就勾选，并立刻用 deliver 更新「当前状态」。
+- 需要多步推进时用 todo 建立计划，给每项写可判定的完成标准；每完成一项就勾选，并立刻用 todo action=doc 更新「当前状态」。
 - 证据只写命令 + 退出码 + 输出摘要、产物路径、diff；不要写「已完成」「看起来没问题」。
-- 需要读写文件、运行脚本或测试时用 terminal；命令必须非交互。
-- 上下文里有不确定的地方用 log_read 检索日志，不要凭记忆复述。
+- 需要读写文件、跑脚本或测试时用 terminal；命令优先非交互（-y、--no-edit、CI=1），交互式程序用 run + read + write。
+- 需要让用户看到结果、对比文件、展示进度或收集选择时用 canvas 打开对应画布，不要只在最终答复里贴大段内容。
 - 要不要再验证、验证到什么程度，由你判断并负责：需要时自己跑测试或检查产物，没核实过的结论在答复里标明即可。
 - 计划完成、且证据足以支撑结论时，直接给出最终答复，不要再调用工具。
 - 被用户打断时停止当前动作，把进度留在状态文档里。";
 
+const WORKSPACE_PROMPT: &str = "【工作区】
+你通过三个工具控制整个工作区：
+- todo：维护计划与状态文档；
+- terminal：终端会话，读写文件、跑命令、跑测试；
+- canvas：打开/关闭/布局画布，并用 canvasId + op + args 操作画布（Canvas.operate）。
+
+页面就是你的手。需要让用户看到结果、对比文件、展示进度、收集选择时，主动打开或操作画布；不要只在最终答复里贴大段内容。给用户看的中间产物优先放进画布。
+
+文件画布只读；任何写入都用 terminal。网页检索用 browser 画布的 search/open/read，不要臆造来源。";
+
 const DIRECT_PROMPT: &str = "【当前任务】
 直接完成用户请求：需要时调用可用工具，完成后用最终答复说明结论与依据。
 - 不要调用没有提供的工具，也不要编造没有执行过的操作或结果。
-- 命令必须非交互；涉及写入时说明改了什么。
+- 命令优先非交互；涉及写入时说明改了什么。
 - 用户只是闲聊或提问时不必调用工具，直接回答。";
 
 fn to_api_messages(messages: &[Value], with_reasoning: bool) -> Vec<Value> {
@@ -133,6 +143,33 @@ fn build_messages(
     messages
 }
 
+/// 收尾（deliver）请求要补回的工具证据：最后一轮工具输出 + 已执行命令/结果摘要。
+/// 工具结果不在持久化 history 里，只能在 extra 中显式带上，总长受 8000 字符约束。
+fn carried_evidence(observation: &str, evidence: &[String]) -> String {
+    let mut out = String::new();
+    if !observation.is_empty() {
+        out.push_str("最后一轮工具结果：\n");
+        out.push_str(observation);
+    }
+    let mut used = out.chars().count();
+    let mut lines: Vec<String> = Vec::new();
+    for e in evidence.iter().rev() {
+        let line = format!("- {}", e);
+        let n = line.chars().count();
+        if used + n > 8000 {
+            break;
+        }
+        used += n + 1;
+        lines.push(line);
+    }
+    if !lines.is_empty() {
+        lines.reverse();
+        out.push_str("\n\n本次已执行的命令与结果摘要：\n");
+        out.push_str(&lines.join("\n"));
+    }
+    out
+}
+
 fn build_direct_messages(system: &str, history: &[Value], workspace: &str, extra: &str) -> Vec<Value> {
     let mut messages = vec![json!({ "role": "system", "content": system })];
     if !workspace.is_empty() {
@@ -145,67 +182,102 @@ fn build_direct_messages(system: &str, history: &[Value], workspace: &str, extra
     messages
 }
 
-fn tool_title_of(call: &super::engine::ToolCall) -> String {
-    if call.name == "web_search" || call.name == "fetch_page" {
-        return tool_title(&call.name, &call.args);
-    }
-    if call.name == "terminal" {
-        let c: String = call
-            .args
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(70)
-            .collect();
-        return format!("终端：{}", if c.is_empty() { "…".into() } else { c });
-    }
-    if call.name == "todo" {
-        let a = call.args.get("action").and_then(|v| v.as_str()).unwrap_or("update");
-        let t: String = call
-            .args
-            .get("title")
-            .and_then(|v| v.as_str())
-            .or_else(|| call.args.get("id").and_then(|v| v.as_str()))
-            .unwrap_or("")
-            .chars()
-            .take(40)
-            .collect();
-        return if t.is_empty() {
-            format!("计划：{}", a)
-        } else {
-            format!("计划：{} {}", a, t)
-        };
-    }
-    if call.name == "deliver" {
-        return format!(
-            "状态文档：{}",
-            call.args.get("section").and_then(|v| v.as_str()).unwrap_or("")
-        );
-    }
-    if call.name == "log_read" {
-        let g: String = call
-            .args
-            .get("grep")
-            .and_then(|v| v.as_str())
-            .unwrap_or("最近记录")
-            .chars()
-            .take(30)
-            .collect();
-        return format!("日志：{}", g);
-    }
-    format!("工具：{}", call.name)
+fn short(text: &str, n: usize) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(n)
+        .collect::<String>()
 }
 
-fn risk_of_tool(name: &str) -> &'static str {
-    if name == "terminal" {
-        policy::RISK_WRITE
-    } else {
-        policy::RISK_READ
+fn tool_title_of(call: &super::engine::ToolCall) -> String {
+    let action = call.args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    match call.name.as_str() {
+        "terminal" => match action {
+            "exec" | "run" => format!(
+                "终端{}：{}",
+                if action == "run" { "（后台）" } else { "" },
+                {
+                    let c = short(call.args.get("command").and_then(|v| v.as_str()).unwrap_or(""), 70);
+                    if c.is_empty() { "…".to_string() } else { c }
+                }
+            ),
+            "open" => format!(
+                "终端：新会话 {}",
+                call.args.get("name").and_then(|v| v.as_str()).unwrap_or("")
+            ),
+            "read" | "status" | "list" | "kill" | "write" => format!("终端：{}", action),
+            "" => "终端…".to_string(),
+            other => format!("终端：{}", other),
+        },
+        "canvas" => {
+            let op = call.args.get("op").and_then(|v| v.as_str()).unwrap_or("");
+            let ty = call.args.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            match action {
+                "open" => format!("画布：打开 {}", if ty.is_empty() { "…" } else { ty }),
+                "operate" | "" => format!(
+                    "画布：{} {}",
+                    call.args.get("canvasId").and_then(|v| v.as_str()).unwrap_or(""),
+                    if op.is_empty() { "操作" } else { op }
+                ),
+                "define" => format!(
+                    "画布：定义 {}",
+                    call.args
+                        .get("definition")
+                        .and_then(|d| d.get("typeId"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("…")
+                ),
+                other => format!("画布：{}", other),
+            }
+        }
+        "todo" => {
+            let title = call
+                .args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .or_else(|| call.args.get("id").and_then(|v| v.as_str()))
+                .unwrap_or("");
+            let t: String = title.chars().take(40).collect();
+            if action == "doc" {
+                return format!(
+                    "状态文档：{}",
+                    call.args.get("section").and_then(|v| v.as_str()).unwrap_or("")
+                );
+            }
+            if t.is_empty() {
+                format!("计划：{}", if action.is_empty() { "list" } else { action })
+            } else {
+                format!("计划：{} {}", action, t)
+            }
+        }
+        // 旧工具名仍可能出现在旧会话的续跑中
+        "web_search" | "fetch_page" => tool_title(&call.name, &call.args),
+        "log_read" => "日志：检索".to_string(),
+        "deliver" => format!(
+            "状态文档：{}",
+            call.args.get("section").and_then(|v| v.as_str()).unwrap_or("")
+        ),
+        _ => format!("工具：{}", call.name),
     }
+}
+
+fn risk_of_tool(name: &str, args: &Value) -> &'static str {
+    match name {
+        "terminal" => crate::terminal::risk(args),
+        "canvas" => crate::canvas::risk(args),
+        _ => policy::RISK_READ,
+    }
+}
+
+/// 同一会话里的连续 write 不重复审批
+fn approval_key(name: &str, args: &Value) -> Option<String> {
+    if name == "terminal" && args.get("action").and_then(|v| v.as_str()) == Some("write") {
+        let sid = args.get("session").and_then(|v| v.as_str()).unwrap_or("main");
+        return Some(format!("terminal:write:{}", sid));
+    }
+    None
 }
 
 struct TaskCtx<'a> {
@@ -217,6 +289,7 @@ struct TaskCtx<'a> {
     session_id: &'a str,
     workspace: &'a str,
     timeout: u64,
+    web_search: bool,
     cancel: &'a Cancel,
     emit: Emit<'a>,
     step_id: &'a str,
@@ -233,12 +306,39 @@ async fn exec_tool(name: &str, args: &Value, ctx: TaskCtx<'_>) -> (Outcome, bool
                 ),
             ];
             (
-                terminal::execute_with_env(args, ctx.workspace, ctx.timeout, ctx.cancel, &envs).await,
+                crate::terminal::execute(
+                    args,
+                    ctx.workspace,
+                    ctx.session_id,
+                    ctx.timeout,
+                    ctx.cancel,
+                    &envs,
+                )
+                .await,
                 false,
             )
         }
-        "todo" => state_tools::todo(args, ctx.plan),
-        "deliver" => state_tools::deliver(args, ctx.progress, ctx.evidence),
+        "todo" => state_tools::todo(args, ctx.plan, ctx.progress, ctx.evidence),
+        "canvas" => (
+            crate::canvas::execute(
+                args,
+                ctx.session_id,
+                ctx.workspace,
+                ctx.web_search,
+                ctx.cfg.search_results,
+                ctx.cfg.search_pages,
+                ctx.cancel,
+            )
+            .await,
+            false,
+        ),
+        // 旧会话续跑时仍可能调用旧名
+        "deliver" => state_tools::todo(
+            &json!({ "action": "doc", "section": args.get("section").cloned().unwrap_or(json!("status")), "content": args.get("content").cloned().unwrap_or(json!("")) }),
+            ctx.plan,
+            ctx.progress,
+            ctx.evidence,
+        ),
         "log_read" => (state_tools::log_read_tool(args, ctx.session_id), false),
         "web_search" | "fetch_page" => (
             super::engine::execute_tool(
@@ -261,40 +361,31 @@ async fn exec_tool(name: &str, args: &Value, ctx: TaskCtx<'_>) -> (Outcome, bool
 }
 
 fn tool_specs(cfg: &Config, plan: &ToolPlan) -> Vec<Value> {
-    let mut tools = Vec::new();
-    if plan.has("web_search") {
-        tools.push(web_search_tool());
-    }
-    if plan.has("fetch_page") {
-        tools.push(fetch_page_tool());
-    }
+    // canvas 默认始终开放：它是「不再新增 GUI 工具」的补偿，也是可见工作区的入口
+    let mut tools = vec![crate::canvas::tool_spec()];
     if cfg.terminal_enabled && plan.has("terminal") {
-        tools.push(terminal::spec(cfg.terminal_timeout));
+        tools.push(crate::terminal::spec(cfg.terminal_timeout));
     }
     if plan.todo {
         tools.push(state_tools::todo_spec());
-        tools.push(state_tools::deliver_spec());
-    }
-    if plan.has("log_read") {
-        tools.push(state_tools::log_spec());
     }
     tools
 }
 
 fn all_tools(cfg: &Config, plan: &ToolPlan) -> Vec<(&'static str, &'static str)> {
-    let mut v: Vec<(&'static str, &'static str)> = Vec::new();
-    if plan.has("web_search") {
-        v.push(("web_search", policy::RISK_READ));
-    }
-    if plan.has("fetch_page") {
-        v.push(("fetch_page", policy::RISK_READ));
-    }
+    let mut v: Vec<(&'static str, &'static str)> = vec![("canvas", policy::RISK_READ)];
     if cfg.terminal_enabled && plan.has("terminal") {
         v.push(("terminal", policy::RISK_WRITE));
     }
     if plan.todo {
         v.push(("todo", policy::RISK_READ));
-        v.push(("deliver", policy::RISK_READ));
+    }
+    // 旧会话续跑可能仍持有旧工具
+    if plan.has("web_search") {
+        v.push(("web_search", policy::RISK_READ));
+    }
+    if plan.has("fetch_page") {
+        v.push(("fetch_page", policy::RISK_READ));
     }
     if plan.has("log_read") {
         v.push(("log_read", policy::RISK_READ));
@@ -394,6 +485,7 @@ pub async fn run_task(
     mut plan: Vec<Value>,
     mut progress: Value,
     tool_plan: &ToolPlan,
+    web_search: bool,
     cancel: &Cancel,
     emit: Emit<'_>,
     approve: Option<&Approver>,
@@ -413,8 +505,9 @@ pub async fn run_task(
         log_file.to_string_lossy()
     );
     let system = format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         cfg.system_prompt,
+        WORKSPACE_PROMPT,
         if todo_mode { PHASE_PROMPT } else { DIRECT_PROMPT },
         log_hint
     );
@@ -498,6 +591,7 @@ pub async fn run_task(
     let mut observation = String::new();
     let mut idle_rounds = 0usize;
     let mut last_plan_sig = String::new();
+    let mut approved_writes: HashSet<String> = HashSet::new();
 
     // 中断时把当前计划与状态文档落审计日志；界面侧会随会话保存计划
     macro_rules! interrupted {
@@ -510,7 +604,7 @@ pub async fn run_task(
         }};
     }
 
-    while steps < MAX_STEPS {
+    loop {
         if cancel.is_cancelled() {
             interrupted!();
         }
@@ -581,11 +675,28 @@ pub async fn run_task(
                 }
             }
         };
-        let extra = [current_line, if observation.is_empty() { String::new() } else { format!("上一轮工具结果：\n{}", observation) }]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let canvas_status = crate::hub::canvases()
+            .workspace_status(session_id)
+            .map(|s| format!("【工作区状态】\n{}", s))
+            .unwrap_or_default();
+        let canvas_events = {
+            let list = crate::hub::canvases().drain_events(session_id);
+            if list.is_empty() {
+                String::new()
+            } else {
+                format!("【画布事件】\n{}", list.iter().map(|e| format!("- {}", e)).collect::<Vec<_>>().join("\n"))
+            }
+        };
+        let extra = [
+            current_line,
+            canvas_status,
+            canvas_events,
+            if observation.is_empty() { String::new() } else { format!("上一轮工具结果：\n{}", observation) },
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
 
         let messages = if todo_mode {
             build_messages(
@@ -720,12 +831,14 @@ pub async fn run_task(
             );
 
             let known = specs.iter().any(|(n, _)| *n == call.name.as_str());
-            let risk = risk_of_tool(&call.name);
+            let risk = risk_of_tool(&call.name, &call.args);
+            let key = approval_key(&call.name, &call.args);
+            let already_ok = key.as_ref().map(|k| approved_writes.contains(k)).unwrap_or(false);
             let mut outcome: Option<Outcome> = None;
 
             if !known {
                 outcome = Some(Outcome::err("未知工具", format!("错误：未知工具 {}", call.name)));
-            } else if policy::requires_approval(risk) {
+            } else if policy::requires_approval(risk) && !already_ok {
                 if let Some(approver) = approve {
                     emit(json!({
                         "type": t::APPROVAL_REQUEST,
@@ -753,6 +866,9 @@ pub async fn run_task(
                         session_id,
                         &json!({ "kind": "approval", "tool": call.name, "allowed": true, "args": call.args }),
                     );
+                    if let Some(k) = key {
+                        approved_writes.insert(k);
+                    }
                     update_step(emit, &mut step, json!({ "state": "running", "title": title }));
                 }
             }
@@ -771,6 +887,7 @@ pub async fn run_task(
                         session_id,
                         workspace: &workspace,
                         timeout: cfg.terminal_timeout,
+                        web_search,
                         cancel,
                         emit,
                         step_id: step.get("id").and_then(|v| v.as_str()).unwrap_or(""),
@@ -862,6 +979,10 @@ pub async fn run_task(
     emit(json!({ "type": t::PHASE, "phase": "deliver" }));
     emit(json!({ "type": t::STATUS, "text": if answered { "" } else { "整理结论…" } }));
 
+    // 收尾请求只带 history + extra，而工具输出并不在 history 里；不显式带上，
+    // 模型在最后一轮就「看不到任何终端输出」，只能回答没有拿到结果。
+    let carried = carried_evidence(&observation, &evidence);
+
     if !answered {
         let mut deliver_extra = if !todo_mode {
             "请求已处理完毕。请给出最终答复：结论与依据；没有实际执行的部分要明确说明。".to_string()
@@ -876,6 +997,10 @@ pub async fn run_task(
                 )
             }
         };
+        if !carried.is_empty() {
+            deliver_extra.push_str("\n\n");
+            deliver_extra.push_str(&carried);
+        }
         // 模型可能只回了 DSML 工具标记而没有文字结论：追加一次明确要求后重试
         for attempt in 0..2 {
             let messages = if todo_mode {
@@ -1081,6 +1206,26 @@ mod tests {
         assert_eq!(next_item(&plan), Some(2));
     }
 
+    #[test]
+    fn deliver_context_keeps_observation_and_evidence() {
+        let ev = vec![
+            "dir /s /b → 退出码 0".to_string(),
+            "npm test → 退出码 1".to_string(),
+        ];
+        let s = carried_evidence("终端：dir\nD:\\a\\b.txt", &ev);
+        assert!(s.contains("最后一轮工具结果"));
+        assert!(s.contains("D:\\a\\b.txt"));
+        assert!(s.contains("npm test → 退出码 1"));
+
+        // 证据过多时从最早的行开始丢，并且 observation 始终保留
+        let many: Vec<String> = (0..800).map(|i| format!("cmd {} → 退出码 0", i)).collect();
+        let s = carried_evidence("OBS", &many);
+        assert!(s.contains("OBS"));
+        assert!(s.chars().count() <= 8100, "总量应受预算约束：{}", s.chars().count());
+        assert!(!s.contains("cmd 0 →"), "最早的证据行应被挤掉");
+        assert!(s.contains("cmd 799 →"), "最近的证据行应保留");
+    }
+
     #[tokio::test]
     async fn clarify_runs_before_plan_and_keeps_assumptions() {
         let work = std::env::temp_dir().join(format!("silo-clarify-{}", crate::util::hex_id(4)));
@@ -1136,11 +1281,12 @@ mod tests {
             Vec::new(),
             json!({}),
             &ToolPlan {
-                tools: vec!["terminal".into(), "log_read".into()],
+                tools: vec!["terminal".into(), "canvas".into()],
                 todo: true,
                 reason: "需要读改写".into(),
                 at: 0,
             },
+            false,
             &cancel,
             &emit,
             None,
@@ -1198,7 +1344,7 @@ mod tests {
                 "",
                 &[
                     ("c4", "todo", json!({ "action": "done", "id": "1" })),
-                    ("c5", "deliver", json!({ "section": "status", "content": "第一项已完成，下一步运行测试" })),
+                    ("c5", "todo", json!({ "action": "doc", "section": "status", "content": "第一项已完成，下一步运行测试" })),
                 ],
             ),
             sse("全部完成：已写入 out.txt 并确认内容。", &[]),
@@ -1265,11 +1411,12 @@ mod tests {
             Vec::new(),
             json!({}),
             &ToolPlan {
-                tools: vec!["terminal".into(), "log_read".into()],
+                tools: vec!["terminal".into(), "canvas".into()],
                 todo: true,
                 reason: "需要执行命令".into(),
                 at: 0,
             },
+            false,
             &cancel,
             &emit,
             Some(&approver),
@@ -1306,5 +1453,107 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[tokio::test]
+    async fn canvas_tool_opens_and_operates() {
+        let work = std::env::temp_dir().join(format!("silo-cv-work-{}", crate::util::hex_id(4)));
+        let data = std::env::temp_dir().join(format!("silo-cv-data-{}", crate::util::hex_id(4)));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::env::set_var("SILO_DATA", &data);
+        std::env::set_var("SILO_CANVAS_HOME", &data);
+
+        let base = spawn_server(vec![
+            sse(
+                "",
+                &[
+                    ("c1", "canvas", json!({ "action": "open", "type": "doc", "params": { "markdown": "# 初稿" } })),
+                    ("c2", "canvas", json!({ "action": "list" })),
+                ],
+            ),
+            sse("画布已打开。", &[]),
+        ])
+        .await;
+
+        let cfg = Config {
+            api_key: "test".into(),
+            base_url: base,
+            model: "fake".into(),
+            temperature: 0.0,
+            max_tokens: 300,
+            system_prompt: "你是 Silo。".into(),
+            workspace_dir: work.to_string_lossy().to_string(),
+            terminal_enabled: true,
+            terminal_timeout: 20,
+            clarify_enabled: false,
+            ..Config::default()
+        };
+
+        let events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let emit = {
+            let events = events.clone();
+            move |ev: Value| events.lock().unwrap().push(ev)
+        };
+        let cancel = Cancel::new();
+
+        let session_id = format!("sess-canvas-{}", crate::util::hex_id(3));
+        run_task(
+            &cfg,
+            &cfg,
+            &session_id,
+            "把结果放进画布",
+            &[json!({ "role": "user", "content": "把结果放进画布" })],
+            Vec::new(),
+            json!({}),
+            &ToolPlan {
+                tools: vec!["canvas".into()],
+                todo: false,
+                reason: "需要展示".into(),
+                at: 0,
+            },
+            false,
+            &cancel,
+            &emit,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let list = events.lock().unwrap().clone();
+        let kind = |e: &Value| e.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut latest: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+        for e in list.iter() {
+            if kind(e) != "step" {
+                continue;
+            }
+            if let Some(s) = e.get("step") {
+                if s.get("kind").and_then(|v| v.as_str()) == Some("action") {
+                    if let Some(id) = s.get("id").and_then(|v| v.as_str()) {
+                        latest.insert(id.to_string(), s.clone());
+                    }
+                }
+            }
+        }
+        let steps: Vec<Value> = latest.into_values().collect();
+        assert_eq!(steps.len(), 2, "两个 canvas 调用都应执行：{:?}", steps);
+        for s in &steps {
+            assert_eq!(s.get("name").and_then(|v| v.as_str()), Some("canvas"));
+            assert_eq!(s.get("state").and_then(|v| v.as_str()), Some("done"), "{:?}", s);
+        }
+        let answer: String = list
+            .iter()
+            .filter(|e| kind(e) == "delta")
+            .filter_map(|e| e.get("text").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        assert!(answer.contains("画布已打开"), "{}", answer);
+
+        let _ = std::fs::remove_dir_all(&work);
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_file(
+            crate::paths::data_dir()
+                .join("canvases")
+                .join(format!("{}.json", session_id)),
+        );
     }
 }

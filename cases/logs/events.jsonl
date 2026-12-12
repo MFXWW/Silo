@@ -1,0 +1,12 @@
+{"at":"2026-12-12T19:41:52+08:00","cmd":"init"}
+{"at":"2026-12-12T19:53:20+08:00","cmd":"add","version":"750a79d06b7c","files":8,"source":"D:\\Silo\\samples\\broken-import","case":"broken-import","zipSha256":"592c52990a00e3d265ad5a64b2139bb330a837b07eb2a86d6eb2b93a413d4e58","bytes":2266}
+{"at":"2026-12-12T19:53:21+08:00","cmd":"add","version":"c74acb0c964b","files":4,"source":"D:\\Silo\\samples\\py-failing-tests","case":"py-failing-tests","zipSha256":"30a38370109abc17b33d5348121e5492f9781fa625fecf3ffdc20cac95ad5464","bytes":1829}
+{"at":"2026-12-12T19:53:22+08:00","cmd":"add","version":"b3a50f48758c","files":5,"source":"D:\\Silo\\samples\\rust-failing-test","case":"rust-failing-test","zipSha256":"a64db1c6faac86308f1a15bd27f9cf3ba64c8230f729b753bb5da09f2f19fde4","bytes":2626}
+{"at":"2026-12-12T19:53:23+08:00","cmd":"add","version":"cefe1c3c563f","files":7,"source":"D:\\Silo\\samples\\docs-links","case":"docs-links","zipSha256":"8cfd0c2c9a164b09eeb1c653106fdb98afe51414418f3f47030ea7a6203806c5","bytes":5250}
+{"at":"2026-12-12T19:53:24+08:00","cmd":"add","version":"94fc9da00c7f","files":20,"source":"D:\\Silo\\samples\\edge-unicode","case":"edge-unicode","zipSha256":"0f7f8bdecbe8912f6fb65e1cf9ac6149b93ea773bd6ae063a5ac1554943ddbfd","bytes":3885}
+{"at":"2026-12-12T19:53:38+08:00","cmd":"checkout","dest":"D:\\Silo\\cases\\tmp\\seed-check\\broken-import","case":"broken-import","version":"750a79d06b7c","files":8,"bytes":2266}
+{"at":"2026-12-12T19:53:39+08:00","cmd":"checkout","dest":"D:\\Silo\\cases\\tmp\\seed-check\\py-failing-tests","case":"py-failing-tests","version":"c74acb0c964b","files":4,"bytes":1829}
+{"at":"2026-12-12T19:53:40+08:00","cmd":"checkout","dest":"D:\\Silo\\cases\\tmp\\seed-check\\rust-failing-test","case":"rust-failing-test","version":"b3a50f48758c","files":5,"bytes":2626}
+{"at":"2026-12-12T19:53:41+08:00","cmd":"checkout","dest":"D:\\Silo\\cases\\tmp\\seed-check\\docs-links","case":"docs-links","version":"cefe1c3c563f","files":7,"bytes":5250}
+{"at":"2026-12-12T19:53:42+08:00","cmd":"checkout","dest":"D:\\Silo\\cases\\tmp\\seed-check\\edge-unicode","case":"edge-unicode","version":"94fc9da00c7f","files":20,"bytes":3885}
+{"at":"2026-12-12T20:26:33+08:00","cmd":"checkout","dest":"D:\\Silo\\test_workingarea","case":"broken-import","version":"750a79d06b7c","files":8,"bytes":2266}

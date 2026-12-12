@@ -1,0 +1,48 @@
+{
+    "schema":  1,
+    "tool":  "silo-cases",
+    "case":  "rust-failing-test",
+    "version":  "b3a50f48758c",
+    "hash":  "b3a50f48758c7943aedb64a48eaf76f869471296a5d52c94c46f969a888c36b7",
+    "at":  "2026-12-12T19:53:22+08:00",
+    "source":  "D:\\Silo\\samples\\rust-failing-test",
+    "message":  "src/lib.rs 有 3 处 bug，单测 4 项失败",
+    "tags":  [
+                 "rust"
+             ],
+    "bytes":  2626,
+    "files":  [
+                  {
+                      "path":  ".gitignore",
+                      "size":  22,
+                      "sha256":  "c22bb7057a31e035c225f1d07f96c2b9e84d7936f97c2d9928196d2fdd571061"
+                  },
+                  {
+                      "path":  "Cargo.toml",
+                      "size":  94,
+                      "sha256":  "b82fb0c1127bc4c8664e58d456e03fe814c92cc7bce86a4446acc2f0e7246cf7"
+                  },
+                  {
+                      "path":  "README.md",
+                      "size":  469,
+                      "sha256":  "8c95f070987b2bb538c5af3a4c90166c52b8744f3f3492ecc5757831bebe3ed6"
+                  },
+                  {
+                      "path":  "src/lib.rs",
+                      "size":  1283,
+                      "sha256":  "93cf06bf30321363124abbc0812135da0d456fba9f92623dbce7c8b9f92a36d8"
+                  },
+                  {
+                      "path":  "tests/parse.rs",
+                      "size":  758,
+                      "sha256":  "9ccaef5403e0475ce1693cd69928d5dde99c0afe129a42f7166e5702bf6eef93"
+                  }
+              ],
+    "zipSha256":  "a64db1c6faac86308f1a15bd27f9cf3ba64c8230f729b753bb5da09f2f19fde4",
+    "exclude":  {
+                    "default":  true,
+                    "patterns":  [
+
+                                 ]
+                }
+}

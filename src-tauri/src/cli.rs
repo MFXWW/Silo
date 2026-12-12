@@ -23,8 +23,6 @@ const FIELDS: &[(&str, &str)] = &[
     ("workspaceDir", "工作区目录"),
     ("terminalEnabled", "终端工具"),
     ("terminalTimeout", "终端超时（秒）"),
-    ("contextWindow", "上下文窗口"),
-    ("compactPercent", "压缩阈值（%）"),
 ];
 
 fn canonical(name: &str) -> Option<&'static str> {
@@ -49,20 +47,18 @@ fn canonical(name: &str) -> Option<&'static str> {
         "workspace-dir" | "workspacedir" | "workspace" => "workspaceDir",
         "terminal-enabled" | "terminalenabled" => "terminalEnabled",
         "terminal-timeout" | "terminaltimeout" => "terminalTimeout",
-        "context-window" | "contextwindow" => "contextWindow",
-        "compact-percent" | "compactpercent" => "compactPercent",
         _ => return None,
     })
 }
 
 fn coerce(field: &str, value: &str) -> Value {
     match field {
-        "temperature" | "compactPercent" => value
+        "temperature" => value
             .trim()
             .parse::<f64>()
             .map(|v| json!(v))
             .unwrap_or_else(|_| json!(value)),
-        "maxTokens" | "searchResults" | "searchPages" | "terminalTimeout" | "contextWindow" => value
+        "maxTokens" | "searchResults" | "searchPages" | "terminalTimeout" => value
             .trim()
             .parse::<i64>()
             .map(|v| json!(v))

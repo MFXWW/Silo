@@ -41,8 +41,6 @@ pub struct Config {
     pub workspace_dir: String,
     pub terminal_enabled: bool,
     pub terminal_timeout: u64,
-    pub context_window: u64,
-    pub compact_percent: f64,
     /// 需要计划的任务开始前是否先做一次澄清（≤3 问 + 假设清单）
     pub clarify_enabled: bool,
 }
@@ -64,8 +62,6 @@ impl Default for Config {
             workspace_dir: String::new(),
             terminal_enabled: true,
             terminal_timeout: 120,
-            context_window: 128000,
-            compact_percent: 35.0,
             clarify_enabled: true,
         }
     }
@@ -160,8 +156,6 @@ pub fn normalize(raw: Option<&Map<String, Value>>) -> Config {
         workspace_dir: text(get("workspaceDir")).unwrap_or_default().trim().to_string(),
         terminal_enabled: bool_of(get("terminalEnabled"), true),
         terminal_timeout: clamp_u(num(get("terminalTimeout"), d.terminal_timeout as f64) as i64, 5, 600, d.terminal_timeout),
-        context_window: clamp_u(num(get("contextWindow"), d.context_window as f64) as i64, 16000, 2_000_000, d.context_window),
-        compact_percent: clamp_f(num(get("compactPercent"), d.compact_percent), 5.0, 95.0, d.compact_percent),
         clarify_enabled: bool_of(get("clarifyEnabled"), true),
     }
 }
@@ -218,8 +212,6 @@ fn persist_with(cfg: &Config, keep_stale_key: bool) {
     out.insert("workspaceDir".into(), json!(cfg.workspace_dir));
     out.insert("terminalEnabled".into(), json!(cfg.terminal_enabled));
     out.insert("terminalTimeout".into(), json!(cfg.terminal_timeout));
-    out.insert("contextWindow".into(), json!(cfg.context_window));
-    out.insert("compactPercent".into(), json!(cfg.compact_percent));
     out.insert("clarifyEnabled".into(), json!(cfg.clarify_enabled));
 
     let preserved = existing
@@ -356,8 +348,6 @@ pub fn public_config() -> Value {
         "workspaceDir": c.workspace_dir,
         "terminalEnabled": c.terminal_enabled,
         "terminalTimeout": c.terminal_timeout,
-        "contextWindow": c.context_window,
-        "compactPercent": c.compact_percent,
         "clarifyEnabled": c.clarify_enabled,
         "hasApiKey": !c.api_key.is_empty(),
         "keyHint": mask_key(&c.api_key),
@@ -410,12 +400,6 @@ pub fn save(patch: Option<&Map<String, Value>>) -> Result<Value, String> {
     }
     if let Some(v) = p.get("terminalTimeout") {
         next.terminal_timeout = num(Some(v), cur.terminal_timeout as f64) as u64;
-    }
-    if let Some(v) = p.get("contextWindow") {
-        next.context_window = num(Some(v), cur.context_window as f64) as u64;
-    }
-    if let Some(v) = p.get("compactPercent") {
-        next.compact_percent = num(Some(v), cur.compact_percent);
     }
     if let Some(v) = p.get("clarifyEnabled") {
         next.clarify_enabled = v.as_bool().unwrap_or(true);

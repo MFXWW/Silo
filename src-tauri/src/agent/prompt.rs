@@ -56,9 +56,9 @@ pub fn web_search_tool() -> Value {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ToolPlan {
-    /// 能力工具：terminal / web_search / fetch_page / log_read
+    /// 能力工具：canvas / terminal
     pub tools: Vec<String>,
-    /// 是否需要 todo 计划（true 时会附带 todo 与 deliver 工具）
+    /// 是否需要 todo 计划
     pub todo: bool,
     pub reason: String,
     pub at: u64,
@@ -70,26 +70,29 @@ impl ToolPlan {
     }
 }
 
-/// 配置允许开放的完整工具集合（不含 todo / deliver，它们由 `todo` 开关决定）
-pub fn allowed_capability_tools(terminal_enabled: bool, web_search_enabled: bool) -> Vec<&'static str> {
-    let mut v = Vec::new();
-    if web_search_enabled {
-        v.push("web_search");
-        v.push("fetch_page");
+/// 旧会话里的工具名映射到新目录（web_search/fetch_page → canvas，log_read → terminal）
+fn map_legacy_tool(name: &str) -> Option<&'static str> {
+    match name {
+        "canvas" => Some("canvas"),
+        "terminal" => Some("terminal"),
+        "web_search" | "fetch_page" | "log_read" => Some("canvas"),
+        _ => None,
     }
+}
+
+/// 配置允许开放的完整工具集合（不含 todo，它由 `todo` 开关决定）
+pub fn allowed_capability_tools(terminal_enabled: bool, _web_search_enabled: bool) -> Vec<&'static str> {
+    let mut v = vec!["canvas"];
     if terminal_enabled {
         v.push("terminal");
-        v.push("log_read");
     }
     v
 }
 
 fn tool_catalog_text(allowed: &[&str]) -> String {
     let describe = |name: &str| match name {
-        "terminal" => "terminal：在审批过的工作区执行命令、读写文件、运行测试（写操作需人工审批）",
-        "web_search" => "web_search：联网搜索最新信息",
-        "fetch_page" => "fetch_page：读取指定网页的正文",
-        "log_read" => "log_read：检索本任务的审计日志",
+        "canvas" => "canvas：打开/操作可见画布（files/browser/progress/terminal/diff/doc/form），让用户看到文件、网页、进度或问题",
+        "terminal" => "terminal：终端会话，读写文件、跑命令、跑测试、后台服务与交互输入（写操作需人工审批）",
         _ => "",
     };
     allowed
@@ -99,7 +102,7 @@ fn tool_catalog_text(allowed: &[&str]) -> String {
         .join("\n")
 }
 
-/// 只保留配置允许、且去重后的工具名；未知工具一律丢弃
+/// 只保留配置允许、且去重后的工具名；旧名按映射表转换，未知工具一律丢弃
 pub fn normalize_tool_plan(
     raw: Option<&Value>,
     terminal_enabled: bool,
@@ -111,8 +114,10 @@ pub fn normalize_tool_plan(
         if let Some(arr) = o.get("tools").and_then(|v| v.as_array()) {
             for t in arr {
                 if let Some(s) = t.as_str() {
-                    if allowed.contains(&s) && !plan.tools.iter().any(|x| x == s) {
-                        plan.tools.push(s.to_string());
+                    if let Some(mapped) = map_legacy_tool(s) {
+                        if allowed.contains(&mapped) && !plan.tools.iter().any(|x| x == mapped) {
+                            plan.tools.push(mapped.to_string());
+                        }
                     }
                 }
             }
@@ -137,7 +142,7 @@ pub fn fallback_tool_plan(terminal_enabled: bool, web_search_enabled: bool) -> T
             .iter()
             .map(|s| s.to_string())
             .collect(),
-        todo: terminal_enabled,
+        todo: true,
         reason: "工具规划失败，按全量可用工具执行".to_string(),
         at: crate::util::now_ms(),
     }
@@ -169,12 +174,12 @@ pub async fn plan_tools(
     let system = format!(
         "你是工具规划器。用户马上要开始一次任务，你只负责判断这次需要开放哪些工具、是否需要 todo 计划。\n\
 可用工具：\n{}\n\n\
-todo=true 时会自动附带 todo 与 deliver 工具（用于建立多步计划）。\n\
+ todo=true 时附带 todo 工具（建立多步计划、维护状态文档）。\n\
 只输出一个 JSON 对象，不要 Markdown、不要解释：{{\"tools\":[\"...\"],\"todo\":true,\"reason\":\"不超过 40 字\"}}\n\
 规则：\n\
 - 只选这次任务真正需要的工具；纯闲聊、知识问答可以不选任何工具。\n\
+- 需要让用户看到结果、对比文件、展示进度、收集选择时选 canvas。\n\
 - 需要查看或修改本机文件、运行命令、跑测试时选 terminal。\n\
-- 需要最新信息或事实核验时选 web_search；需要读网页原文时加 fetch_page。\n\
 - 预计 3 步以上、或需要跟踪多个子任务时 todo=true；一步就能答完的 todo=false。\n\
 - tools 只能从上面列出的名字里选。",
         tool_catalog_text(&allowed)
@@ -361,18 +366,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_plan_filters_unknown_and_disabled_tools() {
+    fn tool_plan_filters_unknown_and_maps_legacy_names() {
         let raw = json!({
             "tools": ["terminal", "magic", "web_search", "terminal", "log_read"],
             "todo": true,
             "reason": "要跑命令",
         });
         let plan = normalize_tool_plan(Some(&raw), true, false);
-        assert_eq!(plan.tools, vec!["terminal", "log_read"]);
+        assert_eq!(plan.tools, vec!["terminal", "canvas"], "log_read 应映射到 canvas");
         assert!(plan.todo);
 
-        let plan = normalize_tool_plan(Some(&raw), false, true);
-        assert_eq!(plan.tools, vec!["web_search"]);
+        let plan = normalize_tool_plan(Some(&raw), false, false);
+        assert_eq!(plan.tools, vec!["canvas"], "terminal 关闭时只保留 canvas");
     }
 
     #[test]
@@ -386,10 +391,10 @@ mod tests {
     fn fallback_plan_opens_available_tools() {
         let plan = fallback_tool_plan(true, true);
         assert!(plan.has("terminal"));
-        assert!(plan.has("web_search"));
+        assert!(plan.has("canvas"));
         assert!(plan.todo);
         let none = fallback_tool_plan(false, false);
-        assert!(none.tools.is_empty());
-        assert!(!none.todo);
+        assert_eq!(none.tools, vec!["canvas"]);
+        assert!(none.todo);
     }
 }

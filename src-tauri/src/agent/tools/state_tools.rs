@@ -69,56 +69,32 @@ fn find_item(plan: &[Value], reference: &Value) -> Option<usize> {
 pub fn todo_spec() -> Value {
     super::spec(
         "todo",
-        "维护任务计划。action=add 新增（title 必填）；update 修改标题或状态；done 勾选完成；remove 删除；list 列出全部。每项都应带可判定的完成标准。",
+        "维护任务计划与状态文档。add 新增（title 必填）；update 修改标题/状态；done 勾选；remove 删除；list 列出；doc 就地更新状态文档的一节（section=criteria/status/evidence/hypotheses/assumptions，evidence 为追加，其余覆盖）。每项都应带可判定的完成标准。",
         json!({
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["add", "update", "done", "remove", "list"] },
+                "action": { "type": "string", "enum": ["add", "update", "done", "remove", "list", "doc"] },
                 "id": { "type": "string", "description": "目标项 id 或序号（从 1 开始）；add 时省略" },
                 "title": { "type": "string", "description": "项标题；add 必填" },
                 "criteria": { "type": "string", "description": "完成标准，必须可判定" },
                 "state": { "type": "string", "enum": STATES },
-                "detail": { "type": "string", "description": "补充说明或阻塞原因" }
+                "detail": { "type": "string", "description": "补充说明或阻塞原因（blocked 时必填）" },
+                "section": { "type": "string", "enum": ["criteria", "status", "evidence", "hypotheses", "assumptions"] },
+                "content": { "type": "string", "description": "doc 时该节的新内容；evidence 追加" }
             },
             "required": ["action"]
         }),
     )
 }
 
-pub fn deliver_spec() -> Value {
-    super::spec(
-        "deliver",
-        "就地更新状态文档的一节。section=criteria 完成标准 / status 当前状态 / hypotheses 未验证的猜想 / evidence 追加一条证据。证据只能写命令 + 退出码 + 输出摘要、产物路径或 diff，不能写「已完成」这类自述结论。",
-        json!({
-            "type": "object",
-            "properties": {
-                "section": { "type": "string", "enum": ["criteria", "status", "evidence", "hypotheses"] },
-                "content": { "type": "string", "description": "该节的新内容（覆盖），evidence 为追加" }
-            },
-            "required": ["section", "content"]
-        }),
-    )
-}
-
-pub fn log_spec() -> Value {
-    super::spec(
-        "log_read",
-        "读取本任务的审计日志（JSONL）。可用 grep 过滤关键词，limit 控制返回条数，默认取最后 40 条。",
-        json!({
-            "type": "object",
-            "properties": {
-                "grep": { "type": "string", "description": "关键词过滤" },
-                "limit": { "type": "number", "description": "返回条数，1–200" },
-                "tail": { "type": "boolean", "description": "默认从末尾取；false 从头取" }
-            }
-        }),
-    )
-}
-
-/// todo：只有它能在运行时改动计划；返回 (结果, 计划是否变化)
-pub fn todo(args: &Value, plan: &mut Vec<Value>) -> (Outcome, bool) {
+/// todo：只有它能在运行时改动计划与状态文档；返回 (结果, 是否有变化)
+pub fn todo(args: &Value, plan: &mut Vec<Value>, progress: &mut Value, evidence: &mut Vec<String>) -> (Outcome, bool) {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let text = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+    if action == "doc" {
+        return deliver(args, progress, evidence);
+    }
 
     if action == "list" {
         return (Outcome::new(true, format!("{} 项", plan.len()), render_plan(plan)), false);
@@ -237,11 +213,12 @@ pub fn todo(args: &Value, plan: &mut Vec<Value>) -> (Outcome, bool) {
     )
 }
 
-const DOC_SECTIONS: [(&str, &str); 4] = [
+const DOC_SECTIONS: [(&str, &str); 5] = [
     ("criteria", "完成标准"),
     ("status", "当前状态"),
     ("evidence", "证据"),
     ("hypotheses", "未验证的猜想"),
+    ("assumptions", "澄清假设"),
 ];
 
 pub fn deliver(
@@ -308,8 +285,14 @@ pub fn log_read_tool(args: &Value, session_id: &str) -> Outcome {
 mod tests {
     use super::*;
 
+    fn run(args: Value, plan: &mut Vec<Value>) -> (Outcome, bool) {
+        let mut progress = json!({});
+        let mut evidence = Vec::new();
+        todo(&args, plan, &mut progress, &mut evidence)
+    }
+
     fn add_one(plan: &mut Vec<Value>) {
-        let (out, changed) = todo(&json!({ "action": "add", "title": "写入文件" }), plan);
+        let (out, changed) = run(json!({ "action": "add", "title": "写入文件" }), plan);
         assert!(out.ok && changed);
     }
 
@@ -317,7 +300,7 @@ mod tests {
     fn blocked_without_reason_is_rejected() {
         let mut plan = Vec::new();
         add_one(&mut plan);
-        let (out, changed) = todo(&json!({ "action": "update", "id": "1", "state": "blocked" }), &mut plan);
+        let (out, changed) = run(json!({ "action": "update", "id": "1", "state": "blocked" }), &mut plan);
         assert!(!out.ok, "没有 detail 应被拒绝");
         assert!(!changed);
         assert_eq!(plan[0]["state"], json!("pending"));
@@ -328,8 +311,8 @@ mod tests {
         let mut plan = Vec::new();
         add_one(&mut plan);
         for n in 1..=3 {
-            let (out, _) = todo(
-                &json!({ "action": "update", "id": "1", "state": "blocked", "detail": "缺少凭据" }),
+            let (out, _) = run(
+                json!({ "action": "update", "id": "1", "state": "blocked", "detail": "缺少凭据" }),
                 &mut plan,
             );
             assert!(out.ok, "第 {} 次阻塞应记录", n);
@@ -337,10 +320,10 @@ mod tests {
         assert_eq!(plan[0]["retries"], json!(3));
         assert_eq!(plan[0]["skipped"], json!(true));
 
-        let (out, _) = todo(&json!({ "action": "update", "id": "1", "state": "in_progress" }), &mut plan);
+        let (out, _) = run(json!({ "action": "update", "id": "1", "state": "in_progress" }), &mut plan);
         assert!(!out.ok, "已跳过的项不能再回到进行中");
 
-        let (out, _) = todo(&json!({ "action": "done", "id": "1" }), &mut plan);
+        let (out, _) = run(json!({ "action": "done", "id": "1" }), &mut plan);
         assert!(out.ok, "仍允许手动勾选完成");
     }
 
@@ -348,9 +331,31 @@ mod tests {
     fn in_progress_resets_retries() {
         let mut plan = Vec::new();
         add_one(&mut plan);
-        todo(&json!({ "action": "update", "id": "1", "state": "blocked", "detail": "临时失败" }), &mut plan);
+        run(json!({ "action": "update", "id": "1", "state": "blocked", "detail": "临时失败" }), &mut plan);
         assert_eq!(plan[0]["retries"], json!(1));
-        todo(&json!({ "action": "update", "id": "1", "state": "in_progress" }), &mut plan);
+        run(json!({ "action": "update", "id": "1", "state": "in_progress" }), &mut plan);
         assert_eq!(plan[0]["retries"], json!(0), "重新推进后应重置连续阻塞计数");
+    }
+
+    #[test]
+    fn doc_action_writes_progress_and_appends_evidence() {
+        let mut plan = Vec::new();
+        let mut progress = json!({});
+        let mut evidence = Vec::new();
+        let (a, changed) = todo(
+            &json!({ "action": "doc", "section": "status", "content": "正在写测试" }),
+            &mut plan,
+            &mut progress,
+            &mut evidence,
+        );
+        assert!(a.ok && changed);
+        assert_eq!(progress["status"], json!("正在写测试"));
+        todo(
+            &json!({ "action": "doc", "section": "evidence", "content": "cargo test → 0" }),
+            &mut plan,
+            &mut progress,
+            &mut evidence,
+        );
+        assert_eq!(evidence.len(), 1);
     }
 }

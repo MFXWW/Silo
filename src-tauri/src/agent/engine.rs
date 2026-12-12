@@ -370,84 +370,6 @@ fn add_usage(usage: &mut Value, u: Option<&Value>) {
     }
 }
 
-fn estimate_tokens(messages: &[Value]) -> usize {
-    let mut chars = 0usize;
-    for m in messages {
-        match m.get("content") {
-            Some(Value::String(s)) => chars += s.chars().count(),
-            Some(v) => chars += v.to_string().chars().count(),
-            None => {}
-        }
-    }
-    // 中文约 1.5 字/token，英文约 4 字符/token，取折中值
-    (chars as f64 / 2.2).ceil() as usize
-}
-
-fn over_threshold(messages: &[Value], cfg: &Config) -> bool {
-    let window = cfg.context_window.max(1) as f64;
-    let percent = if cfg.compact_percent > 0.0 { cfg.compact_percent } else { 35.0 };
-    estimate_tokens(messages) as f64 > window * percent / 100.0
-}
-
-/* ---------------- 上下文压缩（兜底，默认 35%） ---------------- */
-
-async fn compact_extras(
-    cfg: &Config,
-    history: &[Value],
-    extras: &[Value],
-    cancel: &Cancel,
-) -> Result<Vec<Value>, PErr> {
-    let last_user = history
-        .iter()
-        .rev()
-        .find(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
-        .and_then(|m| m.get("content"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let task: String = last_user.chars().take(2000).collect();
-
-    let digest = extras
-        .iter()
-        .map(|m| {
-            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
-            let content = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            match role {
-                "tool" => format!("工具结果：{}", content.chars().take(1500).collect::<String>()),
-                "assistant" => format!("助手：{}", content.chars().take(800).collect::<String>()),
-                _ => format!("说明：{}", content.chars().take(1200).collect::<String>()),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let payload = json!({
-        "model": helper_model(cfg),
-        "stream": false,
-        "temperature": 0,
-        "max_tokens": 900,
-        "messages": [
-            {
-                "role": "system",
-                "content": "把下面的执行记录压缩成给后续执行用的简报。只保留：已完成且已核实的事实、关键命令与输出摘要、产物路径、未验证的猜想、下一步。不要叙述过程，不要评价。"
-            },
-            {
-                "role": "user",
-                "content": format!("原始任务：\n{}\n\n执行记录：\n{}", task, digest.chars().take(24000).collect::<String>())
-            }
-        ]
-    });
-
-    let brief = match provider::request_json(cfg, &payload, cancel, 60000).await {
-        Ok(j) => provider::message_content(&j).trim().to_string(),
-        Err(e) if e.is_cancelled() => return Err(e),
-        Err(_) => String::new(),
-    };
-    if brief.is_empty() {
-        return Ok(extras.to_vec());
-    }
-    Ok(vec![json!({ "role": "system", "content": format!("【压缩后的执行简报】\n{}", brief) })])
-}
-
 /* ---------------- 主流程 ---------------- */
 
 fn emit_step(emit: Emit<'_>, step: &Value) {
@@ -627,21 +549,6 @@ pub async fn run_agent(
             payload["tool_choice"] = json!("auto");
         }
         chat_cfg.apply_thinking(&mut payload);
-
-        // 兜底压缩：只有估算上下文真的超过阈值才改写历史
-        if !extras.is_empty() && over_threshold(&messages, cfg) {
-            emit(json!({ "type": t::STATUS, "text": "上下文过长，压缩一次…" }));
-            let next = compact_extras(cfg, history, &extras, cancel).await?;
-            if next.len() != extras.len() || next.first() != extras.first() {
-                messages = base_messages.clone();
-                messages.extend(next.iter().cloned());
-                extras = next;
-                if !tools.is_empty() {
-                    messages.insert(prep_at, json!({ "role": "system", "content": prepare_prompt() }));
-                }
-                emit(json!({ "type": t::STATUS, "text": "准备中…" }));
-            }
-        }
 
         let mut result = {
             let mut on_reasoning = |text: &str| {
@@ -1021,13 +928,14 @@ pub async fn run(ctx: RunContext<'_>, cancel: &Cancel, emit: Emit<'_>) {
             ctx.plan,
             ctx.progress,
             &decision,
+            ctx.web_search,
             cancel,
             emit,
             ctx.approve,
         )
         .await
     } else {
-        let want_search = ctx.web_search && decision.has("web_search");
+        let want_search = ctx.web_search && (decision.has("canvas") || decision.has("web_search"));
         super::prompt::log_direct_run(&session_id, &text, want_search);
         run_agent(&cfg, &list, want_search, cancel, emit).await
     };

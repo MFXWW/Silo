@@ -1,0 +1,59 @@
+{
+    "schema":  1,
+    "tool":  "silo-cases",
+    "case":  "docs-links",
+    "version":  "cefe1c3c563f",
+    "hash":  "cefe1c3c563f62e12b1e923e2e2aff4835cb5943d4f852e7ffbd98e19945c9b9",
+    "at":  "2026-12-12T19:53:23+08:00",
+    "source":  "D:\\Silo\\samples\\docs-links",
+    "message":  "2 个坏链接 + 2 个坏锚点 + 1 个日志顺序问题",
+    "tags":  [
+                 "smoke",
+                 "docs"
+             ],
+    "bytes":  5250,
+    "files":  [
+                  {
+                      "path":  "README.md",
+                      "size":  876,
+                      "sha256":  "23cc94f9e15a277282d82894f7f21963c30f3e7f0027bf9628d40136828993a9"
+                  },
+                  {
+                      "path":  "docs/CHANGELOG.md",
+                      "size":  269,
+                      "sha256":  "2b2a0914167f0dda969ba5bd5cffa45db4bc87f97f105c6091e9705edf2dfbc4"
+                  },
+                  {
+                      "path":  "docs/install.md",
+                      "size":  227,
+                      "sha256":  "f415f519e99977765e32b8200226bc84e0878ade623ec3ebde36b64756d3ce24"
+                  },
+                  {
+                      "path":  "docs/配置说明.md",
+                      "size":  271,
+                      "sha256":  "a19a7e6d5297b81d0de54c544ec13786668d689ca27e4cbe28af573e1f9f9ee0"
+                  },
+                  {
+                      "path":  "notes/2026-11-03-kickoff.md",
+                      "size":  190,
+                      "sha256":  "59ef57490e10ebdd4b7d43d99c0072c2e04cde218ec2c06269596011cfbd2943"
+                  },
+                  {
+                      "path":  "package.json",
+                      "size":  226,
+                      "sha256":  "26611fcb201d9c9545ad7d08ac0019de66d2dc73ffbc57acd57ffb07548842a5"
+                  },
+                  {
+                      "path":  "tools/check-docs.js",
+                      "size":  3191,
+                      "sha256":  "3b60ca899a98240a870a966a7f30e83fd00bb9202d3c2d361280591da442d744"
+                  }
+              ],
+    "zipSha256":  "8cfd0c2c9a164b09eeb1c653106fdb98afe51414418f3f47030ea7a6203806c5",
+    "exclude":  {
+                    "default":  true,
+                    "patterns":  [
+
+                                 ]
+                }
+}

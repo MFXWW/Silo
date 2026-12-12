@@ -30,6 +30,16 @@ Windows 上的电脑操作 Agent 宿主。简单而强大。
 
 开工前会先调用一次模型判断这次需要哪些工具、是否需要 TODO 计划，结果存进该任务；需要计划时才会在对话上方出现**进度面板**，只放 TODO，收起时只留一条 32px 摘要行。状态文档（原始任务、完成标准、当前状态、证据、未验证的猜想）不再占版面，收进 `Ctrl+K` → `D` 的浮层里；它既是模型逐项续接上下文的依据，也可随时打开查看或修改。
 
+### 工作区与画布
+
+Agent 只有三个工具：`todo`（计划 + 状态文档）、`terminal`（终端会话：执行、后台运行、读增量、写输入、结束）、`canvas`（可见画布）。页面就是 agent 的手：需要展示文件、网页、进度、diff、报告或收集选择时，它会打开右侧/底部画布坞，再通过 `canvasId + op + args` 操作。
+
+- `Ctrl+K` `C` 文件画布 · `P` 进度画布 · `T` 终端画布 · `W` 网页画布（再按一次收起当前画布）
+- 画布可拖动分割条改比例、点 `▣` 最大化（`Esc` 恢复）；标签可关闭，布局随任务保存
+- 文件画布只读（目录 / 文本 / 图片 / Markdown / diff）；写入一律走终端
+- 终端画布与 agent 共用会话，可直接输入；进程未运行时输入会作为一条命令执行
+- 自定义画布：agent 可用 `canvas define` 注册 HTML/JS/CSS 类型（需审批），页面运行在沙箱 iframe 中，默认零能力
+
 ### Ctrl+K 菜单
 
 `Ctrl+K` 打开菜单：**按一次是简略版**（最近使用 + 高频命令），**再按一次是详细版**（分页：面板 / 任务 / 运行 / 外观 / 数据 / 其他），第三次关闭。菜单会留着，`Esc` 随时关闭。
@@ -160,9 +170,9 @@ src/renderer/            原生 DOM 界面（由 Tauri 加载）
 
 因此上下文长度恒定、前缀稳定（能吃到缓存）。计划项由 `todo` 维护，`deliver` 就地更新状态文档，`log_read` 从 JSONL 里按关键词取历史细节。没有 TODO 时不注入状态文档，按普通对话处理；模型不支持原生工具调用（`reasoner`）时退回纯文本 + 内置检索。
 
-### 上下文与压缩
+### 上下文
 
-默认保留完整历史。只有估算上下文超过 `contextWindow × 35%` 时才折叠成一份执行简报；实测强制压缩会让前缀缓存失效，成本反而上涨约 2.4 倍，所以它的定位是兜底而不是省钱的常规手段。阈值与窗口都在设置里可调。
+不做压缩：历史只追加、不改写，靠前缀缓存降低成本。任务循环的进度由状态文档承载，需要旧细节时从日志与产物检索；不再有阈值折叠，也没有相关设置项。
 
 ### 事件协议
 
@@ -256,6 +266,48 @@ build.bat                                   # 双击打包便携版
 
 `npm run build` 会先关掉旧的便携版实例，并原地保留 `release\Silo-<版本>-win-x64\data\`（任务、配置、图片），只替换程序文件。
 
+## 测试用例工作区（cases）
+
+`tools\cases.ps1` 是一个独立于 Silo 的用例库：像 git 一样把测试工作区打包成带版本快照的 zip，按需检出到任意目录，再用 Silo 智能体测试这些工作区。默认库在 `cases\`（`-Root` 或环境变量 `SILO_CASES` 可改）。
+
+```powershell
+tools\cases.ps1 init
+tools\cases.ps1 add .\samples\broken-import -Id broken-import -Tag smoke -Message 缺依赖
+tools\cases.ps1 list
+tools\cases.ps1 checkout broken-import -Out D:\tmp\ws1                 # 解压最新版本
+tools\cases.ps1 checkout broken-import@<版本> -Out D:\tmp\ws1 -Clean
+tools\cases.ps1 diff broken-import@<版本A> broken-import@<版本B>
+tools\cases.ps1 verify broken-import -VerifyFiles
+tools\cases.ps1 export -Path D:\backup\cases.zip
+tools\cases.ps1 import D:\backup\cases.zip
+tools\cases.ps1 rm broken-import -Yes                                 # 软删除到 trash\
+tools\cases.ps1 restore <回收站 ID>
+tools\cases.ps1 gc -Keep 3 -Yes                                      # 旧版本归档到 trash
+```
+
+- 版本号 = 工作区内容清单 sha256 前 12 位，同一内容不重复打包；支持 `用例@版本` 与标签检出。
+- 根目录的 `cases.bat` 是同一入口的快捷方式（转发给 `tools\cases.ps1`），例如 `cases.bat list`。
+- 默认排除 `.git` / `node_modules` / `target` / `dist` / `build` 等；`-IncludeAll` 全打包，`-Exclude '*.log','tmp/*'` 追加排除。
+- 归档：`rm` / `gc` 把旧版本移入 `cases\trash\`，`export` / `import` 提供整库归档与恢复。
+- 自测：`powershell -NoProfile -ExecutionPolicy Bypass -File tools\cases.selftest.ps1`。
+
+仓库自带 5 个示例工作区（`samples\`），一条命令全部登记（内容未变时自动复用版本，可反复执行）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\cases.seed.ps1
+tools\cases.ps1 list
+```
+
+| 用例 | 标签 | 初始故障 |
+| --- | --- | --- |
+| `broken-import` | smoke, node | `require('./maths/sum')` 路径写错，`npm test` 有 1 个测试文件加载失败 |
+| `py-failing-tests` | smoke, python | `calc.py` 3 处 bug，9 个单测中 4 项失败 |
+| `rust-failing-test` | rust | `src/lib.rs` 3 处 bug，7 个单测中 4 项失败 |
+| `docs-links` | smoke, docs | 2 个坏文件链接 + 2 个坏锚点 + 1 个更新日志顺序问题 |
+| `edge-unicode` | controller, edge | 中文/空格/深层/二进制路径与默认排除规则的边界用例 |
+
+各用例的验证方式、预期结果见 `samples\README.md`。
+
 ## 后续计划
 
 1. 屏幕读取与鼠标键盘控制（终端覆盖不了「点按钮、读屏」类任务）。
@@ -269,6 +321,7 @@ build.bat                                   # 双击打包便携版
 start-silo.vbs             双击启动（无控制台）
 install-dependencies.bat   首次检查 Rust 工具链并装 Tauri CLI
 configure-silo.bat         终端修改设置（Silo.exe --config）
+cases.bat                  测试用例库快捷入口（转发 tools\cases.ps1）
 build.bat                  打包免安装便携版（release\Silo-<版本>-win-x64）
 src-tauri/                 Rust 后端 + 自绘标题栏 + 打包配置
 src/renderer/              原生 DOM 界面（Tauri 加载）
@@ -276,6 +329,11 @@ tools/config-menu.ps1      开发用交互式设置菜单（不随便携版打�
 tools/build-portable.ps1   编译并打包便携版
 tools/package-portable.ps1 生成便携版目录与 zip
 tools/portable-readme.txt  便携版 README 模板
+tools/cases.ps1            测试用例工作区控制器（独立用例库）
+tools/cases.selftest.ps1   控制器端到端自测
+tools/cases.seed.ps1       把 samples\ 下的示例工作区批量登记进用例库
+cases/                     用例库：zip 快照 + 清单 + 回收站 + 日志
+samples/                   内置示例工作区（node/python/rust/docs/边界）
 bench/                     成本/上下文策略实测脚本（针对已退役的 Node 后端，仅作历史参考）
 build/icon.ico             应用图标
 docs/screenshot.png        首屏截图

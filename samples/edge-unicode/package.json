@@ -1,0 +1,9 @@
+{
+  "name": "edge-unicode",
+  "version": "0.1.0",
+  "private": true,
+  "description": "测试用例：用例库对中文/空格路径、深层目录、二进制文件与排除规则的处理",
+  "scripts": {
+    "test": "node tools/expect.js"
+  }
+}

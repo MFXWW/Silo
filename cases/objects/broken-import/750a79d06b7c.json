@@ -1,0 +1,64 @@
+{
+    "schema":  1,
+    "tool":  "silo-cases",
+    "case":  "broken-import",
+    "version":  "750a79d06b7c",
+    "hash":  "750a79d06b7c25e7528aff4a270ab4f880624138b0cccd496875cd8863b8123c",
+    "at":  "2026-12-12T19:53:20+08:00",
+    "source":  "D:\\Silo\\samples\\broken-import",
+    "message":  "require 路径写错，npm test 无法启动",
+    "tags":  [
+                 "smoke",
+                 "node"
+             ],
+    "bytes":  2266,
+    "files":  [
+                  {
+                      "path":  ".gitignore",
+                      "size":  15,
+                      "sha256":  "853bdb9e4c430bb46f05289d0d2c37d6b99128f78ab80d4fa929c50af733be90"
+                  },
+                  {
+                      "path":  "README.md",
+                      "size":  669,
+                      "sha256":  "26375e00d0f595ac7e5a3f1e75b23aa21720938fca24e9a82fa0a4ad55391a8b"
+                  },
+                  {
+                      "path":  "package.json",
+                      "size":  247,
+                      "sha256":  "1db52f566f92c684238503d1731496488afaf876d5952ab4e8005769658eb931"
+                  },
+                  {
+                      "path":  "src/index.js",
+                      "size":  249,
+                      "sha256":  "5d1d517416dce564c3b7f943f0605f4597bfc9de4015d06fb26bdd74daca3484"
+                  },
+                  {
+                      "path":  "src/math/average.js",
+                      "size":  199,
+                      "sha256":  "8615f8fe7825e5c0de3a0f8290310702a62d5c2c01a3c96ebaae7a35e69e3c96"
+                  },
+                  {
+                      "path":  "src/math/sum.js",
+                      "size":  124,
+                      "sha256":  "3b43228dd345080a2647cd3eb76bdd37671dfde0900ae8b44661476a87de8b5c"
+                  },
+                  {
+                      "path":  "test/sum.test.js",
+                      "size":  452,
+                      "sha256":  "fa5c1d1580102c1fec849fe6f0a98065580514c6a5b6c6cca12027c4bd08b5d3"
+                  },
+                  {
+                      "path":  "test/total.test.js",
+                      "size":  311,
+                      "sha256":  "72c43a34694ad9dcb30356c3ade1d561ea2ca042185954200a180606322a8902"
+                  }
+              ],
+    "zipSha256":  "592c52990a00e3d265ad5a64b2139bb330a837b07eb2a86d6eb2b93a413d4e58",
+    "exclude":  {
+                    "default":  true,
+                    "patterns":  [
+
+                                 ]
+                }
+}

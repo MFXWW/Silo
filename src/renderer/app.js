@@ -232,15 +232,17 @@
       hypotheses: String(p.hypotheses || '').slice(0, 2000),
       assumptions: String(p.assumptions || '').slice(0, 4000),
       clarify: String(p.clarify || '').slice(0, 4000),
+      evidence: Array.isArray(p.evidence) ? p.evidence.map((x) => String(x || '').slice(0, 500)).slice(-40) : [],
     };
   }
 
   /** 每个会话的开工前工具规划：{ tools, todo, reason, at } */
   function normalizeToolPlan(raw) {
     if (!raw || typeof raw !== 'object') return null;
-    const allowed = ['terminal', 'web_search', 'fetch_page', 'log_read'];
+    const allowed = ['canvas', 'terminal'];
+    const legacy = { web_search: 'canvas', fetch_page: 'canvas', log_read: 'canvas' };
     const tools = Array.isArray(raw.tools)
-      ? [...new Set(raw.tools.filter((t) => allowed.includes(t)))]
+      ? [...new Set(raw.tools.map((t) => legacy[t] || t).filter((t) => allowed.includes(t)))]
       : [];
     return {
       tools,
@@ -292,6 +294,16 @@
 
   const activeSession = () => state.sessions.find((c) => c.id === state.activeId) || null;
 
+  /* ---- 画布坞同步（宿主脚本负责渲染） ---- */
+  function syncCanvasSession() {
+    if (!window.SiloCanvas) return;
+    SiloCanvas.setSession(state.activeId, activeSession());
+  }
+
+  function syncCanvasProgress(session) {
+    if (window.SiloCanvas) SiloCanvas.setSessionData(session || activeSession());
+  }
+
   function createSession({ silent = false } = {}) {
     const session = {
       id: uid(),
@@ -313,6 +325,7 @@
       renderThread();
       focusInput();
     }
+    syncCanvasSession();
     return session;
   }
 
@@ -325,6 +338,7 @@
     persistSessions(true);
     renderSessions();
     renderThread();
+    syncCanvasSession();
   }
 
   function selectSession(id) {
@@ -340,6 +354,7 @@
     renderThread();
     closeSidebar();
     focusInput();
+    syncCanvasSession();
   }
 
   function titleFrom(text) {
@@ -597,21 +612,36 @@
     });
   }
 
-  const deleteArm = { id: '', timer: 0 };
+  const deleteArm = { id: '', timer: 0, btn: null };
+
+  function resetDelBtn(btn) {
+    if (!btn) return;
+    btn.textContent = '✕';
+    btn.classList.remove('is-armed');
+    btn.title = '删除任务';
+  }
 
   function armDelete(id, btn) {
     if (deleteArm.id === id) {
       clearTimeout(deleteArm.timer);
       deleteArm.id = '';
+      deleteArm.btn = null;
       deleteSession(id);
       return;
     }
+    if (deleteArm.btn && deleteArm.btn !== btn) resetDelBtn(deleteArm.btn);
     deleteArm.id = id;
-    if (btn) btn.textContent = '确认';
+    deleteArm.btn = btn || null;
+    if (btn) {
+      btn.textContent = '确认';
+      btn.classList.add('is-armed');
+      btn.title = '再次点击确认删除';
+    }
     toast('再按一次 Delete 或点击确认删除');
     clearTimeout(deleteArm.timer);
     deleteArm.timer = setTimeout(() => {
       deleteArm.id = '';
+      deleteArm.btn = null;
       renderSessions();
     }, 3000);
   }
@@ -825,6 +855,7 @@
       renderTodos(session);
     }
     if (docOpen()) renderDoc(session);
+    syncCanvasProgress(session);
   }
 
   function renderTodos(session) {
@@ -1539,6 +1570,7 @@
           if (s) {
             s.progress = { ...s.progress, ...event.progress };
             if (docOpen()) renderDoc(s);
+            syncCanvasProgress(s);
           }
         }
         break;
@@ -2237,9 +2269,12 @@
         label: '面板',
         items: [
           { id: 'sidebar', key: 'b', label: '任务侧栏', hint: 'Ctrl B', run: () => toggleSidebar() },
-          { id: 'progress', key: 'p', label: '进度面板（TODO）', hint: '', run: () => toggleProgress() },
-          { id: 'doc', key: 'd', label: '状态文档', hint: '', run: () => openDocSheet() },
-          { id: 'preview', key: 'c', label: '只读预览（目录 / 文本 / 图片）', hint: '', run: () => openPreview() },
+          { id: 'files', key: 'c', label: '文件画布', hint: 'Ctrl K C', run: () => window.SiloCanvas && SiloCanvas.toggle('files') },
+          { id: 'progress-canvas', key: 'p', label: '进度画布（计划 / 状态文档）', hint: 'Ctrl K P', run: () => window.SiloCanvas && SiloCanvas.toggle('progress') },
+          { id: 'terminal-canvas', key: 't', label: '终端画布', hint: 'Ctrl K T', run: () => window.SiloCanvas && SiloCanvas.toggle('terminal') },
+          { id: 'browser-canvas', key: 'w', label: '网页画布（搜索 / 读正文）', hint: 'Ctrl K W', run: () => window.SiloCanvas && SiloCanvas.toggle('browser') },
+          { id: 'progress', key: 'j', label: '进度面板（TODO）', hint: '', run: () => toggleProgress() },
+          { id: 'doc', key: 'd', label: '状态文档（浮层）', hint: '', run: () => openDocSheet() },
         ],
       },
       {
@@ -2344,7 +2379,7 @@
       const it = byId.get(id);
       if (it && !out.includes(it)) out.push(it);
     }
-    for (const id of ['progress', 'doc', 'new', 'web', 'allow-all', 'settings', 'export', 'help']) {
+    for (const id of ['progress-canvas', 'files', 'terminal-canvas', 'doc', 'new', 'web', 'allow-all', 'settings', 'help']) {
       const it = byId.get(id);
       if (it && !out.includes(it)) out.push(it);
     }
@@ -2727,8 +2762,6 @@
     $('#cfgPages').value = String(c.searchPages ?? 3);
     $('#cfgWorkspace').value = c.workspaceDir || '';
     $('#cfgTermTimeout').value = String(c.terminalTimeout ?? 120);
-    $('#cfgContextWindow').value = String(c.contextWindow ?? 128000);
-    $('#cfgCompactPercent').value = String(c.compactPercent ?? 35);
     $('#cfgSystem').value = String(c.systemPrompt || '');
     $('#settingsError').hidden = true;
     $('#settingsError').textContent = '';
@@ -2754,8 +2787,6 @@
       searchPages: $('#cfgPages').value,
       workspaceDir: $('#cfgWorkspace').value.trim(),
       terminalTimeout: $('#cfgTermTimeout').value,
-      contextWindow: $('#cfgContextWindow').value,
-      compactPercent: $('#cfgCompactPercent').value,
       terminalEnabled: ($('#segTerminal [aria-checked="true"]') || {}).dataset?.value !== 'off',
       systemPrompt: $('#cfgSystem').value,
     };
@@ -3328,7 +3359,7 @@
           const cur = $('#sessionList .is-cursor');
           if (cur) {
             e.preventDefault();
-            armDelete(cur.dataset.id, null);
+            armDelete(cur.dataset.id, cur.querySelector('.del'));
           }
           return;
         }
@@ -3469,6 +3500,22 @@
     $('#btnAttach').addEventListener('click', () => {
       if (!$('#attachMenu').hidden) closeAttachMenu();
       else openAttachMenu();
+    });
+
+    $('#btnCanvas')?.addEventListener('click', () => {
+      if (window.SiloCanvas) SiloCanvas.toggle('files');
+    });
+
+    window.addEventListener('silo:canvas-form', (e) => {
+      if (state.run) return;
+      const values = e.detail || {};
+      const text = Object.keys(values)
+        .map((k) => `${k}=${values[k]}`)
+        .join('；');
+      const input = $('#input');
+      input.value = `表单提交：${text}\n请按这些回答继续任务。`;
+      autosize();
+      sendMessage();
     });
 
     $('#attachMenu').addEventListener('click', (e) => {
@@ -3732,6 +3779,7 @@
 
   async function init() {
     loadUi();
+    if (window.SiloCanvas) SiloCanvas.init();
     silo.agent.onEvent(({ runId, event }) => {
       const run = state.run;
       if (!run) {
@@ -3756,6 +3804,7 @@
     autosize();
     setBusy(false);
     focusInput();
+    syncCanvasSession();
 
     if (state.config && !state.config.hasApiKey && !state.config.mock) {
       toast('还没有配置 API Key：按 Ctrl+, 打开设置即可填写');

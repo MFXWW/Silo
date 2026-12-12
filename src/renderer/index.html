@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http://silo-img.localhost; connect-src 'none'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http: http://silo-img.localhost http://silo-canvas.localhost; connect-src 'none'; font-src 'self'; frame-src 'self' http://silo-canvas.localhost https: http:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="color-scheme" content="light dark">
 <title>Silo</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230067c0'/%3E%3Ccircle cx='32' cy='32' r='12' fill='none' stroke='white' stroke-width='5'/%3E%3C/svg%3E">
 <script src="boot.js"></script>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="canvas/canvas.css">
 <link rel="stylesheet" href="vendor/katex/katex.min.css">
 <link rel="stylesheet" href="ui-kit/sui.css">
 </head>
@@ -49,6 +50,7 @@
   </aside>
   <div id="scrim" class="scrim" hidden></div>
 
+  <div id="workspace" class="workspace" data-mode="single">
   <main id="stage" class="stage is-empty">
     <section id="progress" class="progress" aria-label="进度" hidden>
       <div class="progress-head">
@@ -88,6 +90,7 @@
         <textarea id="input" rows="1" placeholder="描述你的任务…" spellcheck="false" aria-label="输入"></textarea>
         <div class="composer-bar">
           <button id="btnAttach" class="chip-btn" type="button" title="添加图片、文件或联网检索（Alt+A）">附件</button>
+          <button id="btnCanvas" class="chip-btn" type="button" title="打开文件画布（Ctrl K C）">画布</button>
           <span id="allowAllBadge" class="allow-all-badge" hidden title="Allow All：写入/控制操作自动批准">Allow All</span>
           <div class="grow"></div>
           <button id="btnStop" class="stop-btn" type="button" hidden>停止</button>
@@ -96,6 +99,19 @@
       </form>
     </div>
   </main>
+
+  <div id="dockSplitter" class="dock-splitter" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整画布宽度" hidden></div>
+  <aside id="canvasDock" class="canvas-dock" aria-label="画布" hidden>
+    <div class="dock-head">
+      <div id="canvasTabs" class="canvas-tabs" role="tablist" aria-label="画布标签"></div>
+      <div class="dock-tools">
+        <button id="dockMax" class="icon-btn" type="button" title="最大化画布" aria-label="最大化画布">▣</button>
+        <button id="dockClose" class="icon-btn" type="button" title="关闭当前画布" aria-label="关闭当前画布">✕</button>
+      </div>
+    </div>
+    <div id="canvasStack" class="canvas-stack"></div>
+  </aside>
+  </div>
 </div>
 
 <div id="attachMenu" class="menu" role="menu" aria-label="附件" hidden>
@@ -330,21 +346,6 @@
         <p class="note">写入类命令（终端）默认转人工审批；交互式命令会被直接拒绝，不会静默挂起。</p>
       </section>
 
-      <section class="sec" id="secContext">
-        <h3>上下文</h3>
-        <div class="fields">
-          <label class="field">
-            <span class="field-label">窗口大小（tokens）</span>
-            <input id="cfgContextWindow" type="number" min="16000" max="2000000" step="1000">
-          </label>
-          <label class="field">
-            <span class="field-label">压缩阈值（%）</span>
-            <input id="cfgCompactPercent" type="number" min="5" max="95" step="1">
-          </label>
-        </div>
-        <p class="note">默认 35%：只有估算上下文真的超过窗口的 35% 才压缩。实测强制压缩会让前缀缓存失效，成本反而上升。</p>
-      </section>
-
       <section class="sec" id="secData">
         <h3>数据</h3>
         <div class="row wrap">
@@ -374,6 +375,7 @@
     <div class="sheet-body">
       <div class="keys">
         <div><kbd>Ctrl K</kbd><span>Ctrl+K 菜单：一次简略版，再按一次详细版，Esc 关闭</span></div>
+        <div><kbd>Ctrl K C / P / T / W</kbd><span>文件画布 / 进度画布 / 终端画布 / 网页画布</span></div>
         <div><kbd>Ctrl N</kbd><span>新任务</span></div>
         <div><kbd>Ctrl ,</kbd><span>设置</span></div>
         <div><kbd>Ctrl /</kbd><span>本页</span></div>
@@ -422,6 +424,9 @@
 <script src="vendor/katex/katex.min.js"></script>
 <script src="tauri-bridge.js"></script>
 <script src="ui-kit/dist/sui.js"></script>
+<script src="canvas/types.js"></script>
+<script src="canvas/custom.js"></script>
+<script src="canvas/host.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
