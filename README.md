@@ -93,12 +93,11 @@ Agent 只有三个工具：`todo`（计划 + 状态文档）、`terminal`（终�
 | 任务规划 | 开工前一次低温模型调用，按任务挑选本次开放的工具与是否需要 TODO，结果随 session 保存 |
 | 任务循环 | 单一循环；工具集由规划决定，有 TODO 时逐项重置上下文，无 TODO 时一对话到底 |
 | 进度面板 | TODO 勾选与增删改、可折叠、跨重启保存；状态文档在 `Ctrl+K` `D` 浮层 |
-| 工具 | `terminal`（工作区限制 + 审批 + 超时 + 进程树清理）、`web_search`、`fetch_page`、`todo`、`deliver`、`log_read`，按规划开放；命令会拿到 `SILO_LOG_DIR` / `SILO_SESSION_ID` |
+| 工具 | `todo`（计划 + 状态文档）、`terminal`（会话：执行 / 后台运行 / 读增量 / 写输入 / 结束；工作区限制 + 审批 + 超时 + 进程树清理）、`canvas`（画布与页面控制），按规划开放；命令会拿到 `SILO_LOG_DIR` / `SILO_SESSION_ID` |
 | 审批 | 写入/控制类工具逐次人工确认；`Ctrl+K` → 运行页可开 **Allow All** 自动批准（开启时需确认，状态跨重启保存） |
-| 日志 | 每个任务一份 JSONL，按关键词选择性读取；日志目录对终端可见，模型可自己检索 |
-| 预览 | `Ctrl+K` `C`：工作区内只读预览目录 / 文本 / diff / Markdown / HTML（DOMPurify）/ 图片，越界路径拒绝 |
+| 日志 | 每个任务一份 JSONL；日志目录对终端可见，模型可自己检索，也可在文件画布中打开 |
+| 文件画布 | `Ctrl+K` `C`：工作区内只读查看目录 / 文本 / diff / Markdown / 图片，越界路径拒绝；写入一律走终端 |
 | 中断 | 生成中取消流、命令执行中杀进程树、审批等待中撤销 |
-| 上下文 | 默认全量历史吃缓存；超过窗口 35% 才折叠为执行简报（兜底） |
 | 任务 | 多任务列表、搜索、按时间分组、删除确认 |
 | 模型 | `deepseek-flash`（默认）/ `deepseek-reasoner` / 任意 OpenAI 兼容模型；界面内可直接修改并即时生效 |
 | 设置 | 设置面板内编辑 Key / 地址 / 模型 / 温度 / 思考强度 / 输出上限 / 图片模型 / 检索参数 / 系统提示词，保存后立即生效 |
@@ -116,9 +115,10 @@ src-tauri/               Rust 后端（唯一后端）
 ├─ src/
 │  ├─ main.rs            窗口、单实例、silo-img 协议、命令行入口
 │  ├─ window.rs          自绘标题栏、窗口状态记忆、主题同步
-│  ├─ commands.rs        20 个 command（窗口唯一数据入口）
+│  ├─ commands.rs        41 个 command（窗口唯一数据入口）
 │  ├─ cli.rs             命令行设置工具（Silo.exe --config ...）
 │  ├─ config.rs          配置读写 + 归一化 + 对外脱敏
+│  ├─ hub.rs             进程级单例（终端 / 画布管理器 + AppHandle）
 │  ├─ secret.rs          API Key 加密入口（实现在 logger.rs）
 │  ├─ logger.rs          app.log 写入 + DPAPI 加解密（与 Electron safeStorage v1 互通）
 │  ├─ paths.rs           数据目录解析（SILO_DATA → exe 同级 data → %APPDATA%）
@@ -128,13 +128,15 @@ src-tauri/               Rust 后端（唯一后端）
 │  ├─ cancel.rs          取消令牌
 │  ├─ approval.rs        审批门（write/control 转人工）
 │  ├─ util.rs            短 id、时间戳、打开外链、mock 开关
+│  ├─ terminal/          终端会话管理器（会话表 + 环形缓冲）
+│  ├─ canvas/            画布实例、布局与句柄操作
 │  └─ agent/
 │     ├─ engine.rs       开工前工具规划、统一入口、reasoner 回退
 │     ├─ task.rs         统一任务循环（有 TODO 时逐项重置上下文）
 │     ├─ state.rs        六节状态文档 + JSONL 审计
 │     ├─ events.rs       事件名与 step.kind 常量
 │     ├─ prompt.rs / policy.rs
-│     └─ tools/          terminal.rs（Job Object）、state_tools.rs（todo / deliver / log_read）、registry.rs
+│     └─ tools/          state_tools.rs（todo）、registry.rs
 └─ tauri.conf.json       便携版打包配置（不生成安装包）
 
 src/renderer/            原生 DOM 界面（由 Tauri 加载）
@@ -160,7 +162,7 @@ src/renderer/            原生 DOM 界面（由 Tauri 加载）
 
 ### 任务循环：开工前先规划工具
 
-每次开工前先做一次低温模型调用，返回本次需要开放的工具与是否需要 TODO（`{ tools, todo, reason }`）；结果随 session 保存，续跑时直接复用。工具全集是 `terminal` / `web_search` / `fetch_page` / `log_read`，`todo=true` 时附带 `todo` 与 `deliver`。
+每次开工前先做一次低温模型调用，返回本次需要开放的工具与是否需要 TODO（`{ tools, todo, reason }`）；结果随 session 保存，续跑时直接复用。工具全集是 `canvas` / `terminal`，`todo=true` 时附带 `todo`；`canvas` 默认始终开放。
 
 `task.rs` 不换角色：有 TODO 时每一轮都由同一段代码重建输入：
 
@@ -168,7 +170,7 @@ src/renderer/            原生 DOM 界面（由 Tauri 加载）
 系统提示 + 原始任务（逐字） + 历史对话 + 状态文档 + 当前项
 ```
 
-因此上下文长度恒定、前缀稳定（能吃到缓存）。计划项由 `todo` 维护，`deliver` 就地更新状态文档，`log_read` 从 JSONL 里按关键词取历史细节。没有 TODO 时不注入状态文档，按普通对话处理；模型不支持原生工具调用（`reasoner`）时退回纯文本 + 内置检索。
+因此上下文长度恒定、前缀稳定（能吃到缓存）。计划项由 `todo` 维护，状态文档由 `todo` 的 `doc` 动作就地更新，日志与产物用 `terminal` 或文件画布检索。没有 TODO 时不注入状态文档，按普通对话处理；模型不支持原生工具调用（`reasoner`）时退回纯文本 + 内置检索。
 
 ### 上下文
 
@@ -310,10 +312,10 @@ tools\cases.ps1 list
 
 ## 后续计划
 
-1. 屏幕读取与鼠标键盘控制（终端覆盖不了「点按钮、读屏」类任务）。
-2. 并行任务与多标签终端。
-3. Canvas 只读渲染（HTML / diff / 图片 / 文档）。
-4. 压缩触发后的质量评测方式（人工评分或 LLM judge）。
+1. 屏幕读取与鼠标键盘控制（终端与画布覆盖不了「点按钮、读屏」类任务）。
+2. 并行任务（终端已支持多会话与多标签）。
+3. 自定义画布生态与画布对照评测。
+4. 长任务的成本与质量评测（人工评分或 LLM judge）。
 
 ## 目录说明
 
@@ -334,10 +336,10 @@ tools/cases.selftest.ps1   控制器端到端自测
 tools/cases.seed.ps1       把 samples\ 下的示例工作区批量登记进用例库
 cases/                     用例库：zip 快照 + 清单 + 回收站 + 日志
 samples/                   内置示例工作区（node/python/rust/docs/边界）
-bench/                     成本/上下文策略实测脚本（针对已退役的 Node 后端，仅作历史参考）
 build/icon.ico             应用图标
 docs/screenshot.png        首屏截图
-docs/tauri-migration.md    Electron → Tauri 迁移记录
+docs/agent-workspace-redesign.md   工作区（三工具 + Canvas）设计
+软件的规划与大致设计.txt    总体设计说明
 ```
 
 ## 许可证
