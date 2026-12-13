@@ -34,7 +34,7 @@
       post({ type: 'canvas:init', canvasId: inst.id, state });
     }
 
-    window.addEventListener('message', (e) => {
+    const onMessage = (e) => {
       if (!frame.contentWindow || e.source !== frame.contentWindow) return;
       const d = e.data || {};
       if (d.type === 'canvas:ready') {
@@ -66,7 +66,8 @@
         if (d.ok) p.resolve({ data: d.data ?? null });
         else p.reject(new Error(d.error || '自定义画布操作失败'));
       }
-    });
+    };
+    window.addEventListener('message', onMessage);
 
     return {
       render(next) {
@@ -88,6 +89,7 @@
       },
       getState: () => state,
       destroy() {
+        window.removeEventListener('message', onMessage);
         pending.forEach((p) => clearTimeout(p.timer));
         pending.clear();
         frame.remove();

@@ -1,3 +1,16 @@
+//! Tauri 应用入口（GUI 主程序）。
+//!
+//! 启动链路：
+//! 1. `cli::maybe_run()`：命中 `--config` 时切换到无窗口命令行模式，处理完直接退出；
+//! 2. 注册单实例插件与 `silo-img` / `silo-canvas` 两个自定义协议；
+//! 3. `manage(AppState)` 注册进程级状态，`invoke_handler` 注册全部 IPC 命令；
+//! 4. `setup` 中登记 `hub::set_app`，按上次的几何/主题创建窗口并挂页面加载回调；
+//! 5. `.run()` 进入事件循环；启动耗时会按 page-load 事件写日志，渲染层接通后另有
+//!    `[bridge]` 日志（见 `commands::config_get`），用于区分「页面没加载」和「IPC 没通」。
+//!
+//! 注意：下方 `invoke_handler` 的命令清单必须与 `commands.rs` 里所有
+//! `#[tauri::command]` 一一对应（两处清单保持一致），漏注册时前端会报「命令未找到」。
+
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent;
@@ -24,18 +37,36 @@ use tauri::Manager;
 
 use commands::AppState;
 
+/// 构造一个静态资源响应：状态码 + Content-Type + 一年期 immutable 缓存头。
+///
+/// 响应头构造理论上不会失败（静态字面量）；万一失败，回落到 500 + 纯文本错误，
+/// 避免静默返回 200 空 body 让前端把错误当成成功。
 fn respond(status: u16, body: Vec<u8>, ctype: &'static str) -> tauri::http::Response<Cow<'static, [u8]>> {
     tauri::http::Response::builder()
         .status(status)
         .header("Content-Type", ctype)
         .header("Cache-Control", "public, max-age=31536000, immutable")
         .body(Cow::Owned(body))
-        .unwrap_or_else(|_| tauri::http::Response::new(Cow::Owned(Vec::new())))
+        .unwrap_or_else(|e| {
+            let mut resp = tauri::http::Response::new(Cow::Owned(
+                format!("响应构造失败：{}", e).into_bytes(),
+            ));
+            *resp.status_mut() = tauri::http::StatusCode::INTERNAL_SERVER_ERROR;
+            let _ = resp.headers_mut().insert(
+                "Content-Type",
+                "text/plain; charset=utf-8".parse().unwrap(),
+            );
+            resp
+        })
 }
 
+/// 自定义画布 iframe 的 CSP：只允许同源与 canvas 虚拟主机资源，禁止联网/嵌套/表单提交。
 const CANVAS_CSP: &str = "default-src 'none'; script-src 'self' http://silo-canvas.localhost; style-src 'self' 'unsafe-inline' http://silo-canvas.localhost; img-src 'self' data: http://silo-canvas.localhost; font-src 'self' http://silo-canvas.localhost; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
-/// 自定义画布的只读 SDK（iframe 内脚本，经 postMessage 与宿主通信）
+/// 沙箱画布 SDK（注入 iframe 的脚本）。
+///
+/// 页面侧只能通过 `postMessage` 与宿主通信（`ready` / `on` / `setState` / `emit` /
+/// `callHost`），没有文件或网络权限；`silo-canvas://.../sdk.js` 以 `no-store` 返回。
 const CANVAS_SDK: &str = r#"(function () {
   var ops = {};
   var state = {};
@@ -75,6 +106,9 @@ const CANVAS_SDK: &str = r#"(function () {
 })();
 "#;
 
+/// 按扩展名返回画布资源应使用的 Content-Type；未知扩展名按纯文本处理。
+///
+/// 只取最后一个 `.` 之后的部分，因此 `a.b.js` 会得到 `text/javascript`。
 fn canvas_mime(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("") {
         "html" | "htm" => "text/html; charset=utf-8",
@@ -90,6 +124,9 @@ fn canvas_mime(path: &str) -> &'static str {
     }
 }
 
+/// 判断 URL 路径段是否可以安全拼进文件系统路径。
+///
+/// 拒绝空串、`.`、`..`，只放行 ASCII 字母数字与 `.` `_` `-`，用于阻断目录穿越。
 fn safe_segment(s: &str) -> bool {
     !s.is_empty()
         && s != "."
@@ -97,7 +134,11 @@ fn safe_segment(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// silo-canvas://<typeId>/<file> 只服务 <data>/canvas-types/<typeId>/ 下的白名单文件
+/// `silo-canvas://<typeId>/<file>` 的协议处理器。
+///
+/// 只服务 `<data>/canvas-types/<typeId>/` 下的白名单文件：路径分段做百分号解码后
+/// 逐段校验（`safe_segment`），非法或越界一律 404。特例 `<sdk.js>` 返回内置 SDK
+/// 并附带 CSP；HTML 资源也附 CSP，其余资源只加 `no-store`。
 fn serve_canvas(request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Cow<'static, [u8]>> {
     let raw = request.uri().path().to_string();
     let parts: Vec<String> = raw
@@ -128,7 +169,10 @@ fn serve_canvas(request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response
     }
 }
 
-/// silo-img://images/<id> 在 Windows 上落地为 http://silo-img.localhost/images/<id>
+/// `silo-img://images/<id>` 的协议处理器（Windows 上实际为 `http://silo-img.localhost/images/<id>`）。
+///
+/// `<id>` 经 `store::image_path` 映射为磁盘文件并校验合法 id；空 id 返回 400，
+/// 映射不到或读取失败返回 404，命中则按 `store::image_mime` 决定 Content-Type。
 fn serve_image(request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Cow<'static, [u8]>> {
     let path = request.uri().path().to_string();
     let last = path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("");
@@ -146,6 +190,10 @@ fn serve_image(request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<
     }
 }
 
+/// 进程入口：先尝试无窗口命令行，再构建并运行 Tauri 应用。
+///
+/// 副作用：创建日志文件、注册全局状态、创建主窗口并进入事件循环；
+/// Tauri 启动失败会直接 panic（`expect`）。
 fn main() {
     // `Silo.exe --config ...` 只读写配置，不启动窗口
     if let Some(code) = cli::maybe_run() {
@@ -156,6 +204,7 @@ fn main() {
     let started = std::time::Instant::now();
 
     tauri::Builder::default()
+        // 单实例：重复启动时把已有窗口拉到前台，而不是再开一个
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -165,7 +214,9 @@ fn main() {
         }))
         .register_uri_scheme_protocol("silo-img", |_app, request| serve_image(request))
         .register_uri_scheme_protocol("silo-canvas", |_app, request| serve_canvas(request))
+        // 进程级共享状态（运行中的 Agent 取消句柄 + 待审批表），命令层用 State 取用
         .manage(AppState::default())
+        // ⚠️ 此清单必须与 commands.rs 中的 #[tauri::command] 定义逐项对应
         .invoke_handler(tauri::generate_handler![
             commands::config_get,
             commands::config_set,
@@ -210,13 +261,16 @@ fn main() {
             commands::window_is_maximized,
         ])
         .setup(move |app| {
+            // 首次 logger::log 会惰性创建 data/app.log；这里同时记录实际数据目录
             logger::log(&format!(
                 "[Silo] 启动，数据目录：{}",
                 paths::data_dir().to_string_lossy()
             ));
+            // 把 AppHandle 交给 hub 单例：之后终端/画布的事件 emit 都走这里
             hub::set_app(app.handle().clone());
 
-            // 窗口配置留在 tauri.conf.json（create:false），这里创建以便挂上首帧回调
+            // 窗口配置留在 tauri.conf.json（create:false），这里创建以便挂上首帧回调；
+            // 只取第一份窗口配置（单窗口应用）。
             let conf = app.config().app.windows.first().cloned();
             if let Some(conf) = conf {
                 // 先套上记忆的位置/大小，再让窗口直接可见：
@@ -228,7 +282,8 @@ fn main() {
                     let (r, g, b) = if t == "light" { (246u8, 246u8, 248u8) } else { (20u8, 20u8, 22u8) };
                     builder = builder.background_color(tauri::window::Color(r, g, b, 255));
                 }
-                if let Some(b) = window::initial_bounds() {
+                if let Some(b) = window::initial_bounds(app.handle()) {
+                    // 位置和尺寸分开应用：任一维度缺失就交给系统默认
                     if let (Some(x), Some(y)) = (b.x, b.y) {
                         builder = builder.position(x, y);
                     }
@@ -240,6 +295,8 @@ fn main() {
                     }
                 }
 
+                // visible(true) 让窗口在 WebView2 初始化期间就以底色出现；
+                // 页面加载回调里再 show/focus 一次，兜住某些情况下首次显示未聚焦的问题。
                 let win = builder
                     .visible(true)
                     .on_page_load(move |webview, payload| {
@@ -247,6 +304,8 @@ fn main() {
                         // 不再等全部资源加载完，体感上少等约半秒。
                         let ms = started.elapsed().as_millis();
                         match payload.event() {
+                            // Started 在导航开始时就触发，此时 HTML 还没解析，
+                            // 但底色已由 backgroundColor 铺好，可以提前出窗
                             tauri::webview::PageLoadEvent::Started => {
                                 logger::log(&format!("[Silo] 页面开始加载（{} ms），显示窗口", ms));
                                 let _ = webview.show();
@@ -262,11 +321,13 @@ fn main() {
                     .build()?;
 
                 let theme = saved_theme.unwrap_or_else(|| match win.theme() {
+                    // 没有记忆主题时跟随系统：系统浅色则有浅色底，其余当深色
                     Ok(tauri::Theme::Light) => "light".to_string(),
                     _ => "dark".to_string(),
                 });
                 window::apply_theme(&win, &theme);
 
+                // 关闭前先把位置/大小写盘，下次启动 initial_bounds() 才能恢复
                 let saved = win.clone();
                 win.on_window_event(move |event| {
                     if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {

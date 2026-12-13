@@ -1,14 +1,30 @@
+//! 系统提示词与开工前的工具规划。
+//!
+//! 两部分职责：
+//! - 提示词：`build_system_prompt` 把用户自定义 system 提示与当前日期拼起来；
+//!   `PREPARE_PROMPT` / `ANSWER_PROMPT` 是旧版两阶段路径的固定片段；
+//! - 工具规划：`plan_tools` 在任务开工前做一次低温 JSON 调用，决定本次开放哪些
+//!   能力工具（canvas / terminal）、是否需要 todo；结果存进 `ToolPlan` 随会话
+//!   保存，续跑时复用，不重复问模型。
+//!
+//! 辅助调用（工具规划、检索词生成）统一用 `helper_model`：reasoner 换成快的
+//! flash 模型，避免拖慢主流程或输出非 JSON。所有解析失败都有兜底——规划失败
+//! 按全量可用工具执行，不让一次辅助调用阻断任务。
+
 use serde_json::{json, Value};
 
 use crate::cancel::Cancel;
 use crate::config::Config;
 use crate::provider::{request_json, PErr};
+use crate::util::extract_json_object;
 
 use super::state::append_log;
 
+/// 辅助任务的快速模型；仅主模型是 reasoner 时替换，其余模型原样沿用。
 pub const FAST_MODEL: &str = "deepseek-flash";
 
-/// 辅助任务（检索规划 / 标题）用快速模型，避免 reasoner 拖慢或输出非 JSON
+/// 辅助任务（工具规划 / 澄清 / 检索词 / 标题）用快速模型，
+/// 避免 reasoner 拖慢流程或输出非 JSON。
 pub fn helper_model(cfg: &Config) -> String {
     if cfg.model == "deepseek-reasoner" {
         FAST_MODEL.to_string()
@@ -17,24 +33,32 @@ pub fn helper_model(cfg: &Config) -> String {
     }
 }
 
+/// 旧版两阶段路径的「准备阶段」提示：允许调用 web_search / fetch_page，
+/// 并明确告知模型当前不支持原生工具调用，避免它谎称操作了本机。
 pub const PREPARE_PROMPT: &str = "【准备阶段】
 你在正式回答前先做准备工作，最终答复会在下一阶段展示给用户。
 需要最新信息、事实核验或外部资料时，调用 web_search；需要深入阅读某个页面时，调用 fetch_page。
 可以多轮检索和思考，并自行判断资料是否足够；资料足够后直接给出最终答复，不要在答复里复述工具调用细节。
 当前模型不支持原生工具调用，本机操作工具未开放；不要声称已经点击、输入、打开或修改了本机任何东西。";
 
+/// 「回答阶段」提示：基于准备阶段的思考与工具结果直接给出最终答复，
+/// 不提及内部过程，引用联网资料时在句末标注来源编号。
 pub const ANSWER_PROMPT: &str = "【回答阶段】
 准备结束。请基于以上思考与工具结果，直接给用户最终答复。
 不要提及准备阶段、内部思考或工具调用；引用联网资料时在句末标注 [编号]。";
 
+/// 返回准备阶段提示词的静态引用，供 `engine` 拼消息时使用。
 pub fn prepare_prompt() -> &'static str {
     PREPARE_PROMPT
 }
 
+/// 返回回答阶段提示词的静态引用。
 pub fn answer_prompt() -> &'static str {
     ANSWER_PROMPT
 }
 
+/// `web_search` 的 function-calling schema（旧版检索路径与浏览器画布共用）。
+/// 只声明必填 `query`；结果格式（编号/摘要/正文摘录）由执行端负责。
 pub fn web_search_tool() -> Value {
     json!({
         "type": "function",
@@ -60,17 +84,21 @@ pub struct ToolPlan {
     pub tools: Vec<String>,
     /// 是否需要 todo 计划
     pub todo: bool,
+    /// 选择理由（展示给用户，最长 200 字符）
     pub reason: String,
+    /// 规划时间，毫秒时间戳；0 表示未记录，调用方会补
     pub at: u64,
 }
 
 impl ToolPlan {
+    /// 本次规划是否包含某个能力工具（只看 `tools`，不含 todo）。
     pub fn has(&self, name: &str) -> bool {
         self.tools.iter().any(|t| t == name)
     }
 }
 
-/// 旧会话里的工具名映射到新目录（web_search/fetch_page → canvas，log_read → terminal）
+/// 旧会话里的工具名映射到新目录（web_search/fetch_page/log_read → canvas）。
+/// 旧版检索工具已并入 canvas 的 browser 画布，未知名字返回 None 后被丢弃。
 fn map_legacy_tool(name: &str) -> Option<&'static str> {
     match name {
         "canvas" => Some("canvas"),
@@ -80,8 +108,9 @@ fn map_legacy_tool(name: &str) -> Option<&'static str> {
     }
 }
 
-/// 配置允许开放的完整工具集合（不含 todo，它由 `todo` 开关决定）
-pub fn allowed_capability_tools(terminal_enabled: bool, _web_search_enabled: bool) -> Vec<&'static str> {
+/// 配置允许开放的完整工具集合（不含 todo，它由 `todo` 开关决定）。
+/// canvas 始终在列，所以返回值至少有一项。
+pub fn allowed_capability_tools(terminal_enabled: bool) -> Vec<&'static str> {
     let mut v = vec!["canvas"];
     if terminal_enabled {
         v.push("terminal");
@@ -89,6 +118,7 @@ pub fn allowed_capability_tools(terminal_enabled: bool, _web_search_enabled: boo
     v
 }
 
+/// 把可用工具列表渲染成给规划模型看的目录文本（一行一个工具）。
 fn tool_catalog_text(allowed: &[&str]) -> String {
     let describe = |name: &str| match name {
         "canvas" => "canvas：打开/操作可见画布（files/browser/progress/terminal/diff/doc/form），让用户看到文件、网页、进度或问题",
@@ -102,13 +132,15 @@ fn tool_catalog_text(allowed: &[&str]) -> String {
         .join("\n")
 }
 
-/// 只保留配置允许、且去重后的工具名；旧名按映射表转换，未知工具一律丢弃
+/// 只保留配置允许、且去重后的工具名；旧名按映射表转换，未知工具一律丢弃。
+///
+/// `raw` 不是对象时返回默认空规划（不报错）；`todo` 缺省为 false，`reason`
+/// 截到 200 字符，`at` 缺省 0。结果顺序跟随模型输出，便于审计模型的选择。
 pub fn normalize_tool_plan(
     raw: Option<&Value>,
     terminal_enabled: bool,
-    web_search_enabled: bool,
 ) -> ToolPlan {
-    let allowed = allowed_capability_tools(terminal_enabled, web_search_enabled);
+    let allowed = allowed_capability_tools(terminal_enabled);
     let mut plan = ToolPlan::default();
     if let Some(Value::Object(o)) = raw {
         if let Some(arr) = o.get("tools").and_then(|v| v.as_array()) {
@@ -135,10 +167,11 @@ pub fn normalize_tool_plan(
     plan
 }
 
-/// 规划失败时的兜底：开放当前可用的全部工具
-pub fn fallback_tool_plan(terminal_enabled: bool, web_search_enabled: bool) -> ToolPlan {
+/// 规划失败时的兜底：开放当前可用的全部工具，并默认开启 todo。
+/// `at` 取当前时间，`reason` 写成可读的中文说明，前端会显示在状态行。
+pub fn fallback_tool_plan(terminal_enabled: bool) -> ToolPlan {
     ToolPlan {
-        tools: allowed_capability_tools(terminal_enabled, web_search_enabled)
+        tools: allowed_capability_tools(terminal_enabled)
             .iter()
             .map(|s| s.to_string())
             .collect(),
@@ -149,17 +182,17 @@ pub fn fallback_tool_plan(terminal_enabled: bool, web_search_enabled: bool) -> T
 }
 
 /// 开工前的一次低温调用：返回本次要开放的工具与是否需要 todo。
-/// 纯闲聊 / 无可用工具时直接返回空规划，不额外打扰模型。
+///
+/// 输入：配置、最近最多 6 条历史（各截 600 字符）；输出 `ToolPlan`。
+/// 只有网络错误/取消才返回 Err；模型输出不是合法 JSON 时用
+/// `fallback_tool_plan` 全量开放，不让一次辅助调用阻断主任务。
+/// 副作用：一次 HTTP 请求，不写盘（调用方负责持久化）。
 pub async fn plan_tools(
     cfg: &Config,
     history: &[Value],
-    web_search_enabled: bool,
     cancel: &Cancel,
 ) -> Result<ToolPlan, PErr> {
-    let allowed = allowed_capability_tools(cfg.terminal_enabled, web_search_enabled);
-    if allowed.is_empty() {
-        return Ok(ToolPlan::default());
-    }
+    let allowed = allowed_capability_tools(cfg.terminal_enabled);
     let start = history.len().saturating_sub(6);
     let recent = history[start..]
         .iter()
@@ -200,8 +233,8 @@ pub async fn plan_tools(
     let res = request_json(cfg, &payload, cancel, 30_000).await?;
     let text = crate::provider::message_content(&res);
     let mut plan = match extract_json_object(&text) {
-        Some(obj) => normalize_tool_plan(Some(&obj), cfg.terminal_enabled, web_search_enabled),
-        None => fallback_tool_plan(cfg.terminal_enabled, web_search_enabled),
+        Some(obj) => normalize_tool_plan(Some(&obj), cfg.terminal_enabled),
+        None => fallback_tool_plan(cfg.terminal_enabled),
     };
     if plan.at == 0 {
         plan.at = crate::util::now_ms();
@@ -216,6 +249,7 @@ pub async fn plan_tools(
     Ok(plan)
 }
 
+/// `fetch_page` 的 function-calling schema（旧版检索路径）：读取指定网页正文。
 pub fn fetch_page_tool() -> Value {
     json!({
         "type": "function",
@@ -231,6 +265,8 @@ pub fn fetch_page_tool() -> Value {
     })
 }
 
+/// 拼系统提示词：用户自定义 system 提示（去首尾空白）+「当前日期：…」。
+/// 任一段为空则跳过；两段都空时返回空串，由调用方决定是否接受。
 pub fn build_system_prompt(cfg: &Config) -> String {
     let today = crate::util::today_zh();
     vec![cfg.system_prompt.trim().to_string(), format!("当前日期：{}。", today)]
@@ -240,6 +276,8 @@ pub fn build_system_prompt(cfg: &Config) -> String {
         .join("\n")
 }
 
+/// 给工具调用生成界面上的标题：搜索显示关键词（截 80 字符），读页显示域名，
+/// 其余用工具名。只读 `args`，不校验参数合法性。
 pub fn tool_title(name: &str, args: &Value) -> String {
     if name == "web_search" {
         let q: String = args
@@ -261,7 +299,11 @@ pub fn tool_title(name: &str, args: &Value) -> String {
     format!("工具：{}", if name.is_empty() { "未知" } else { name })
 }
 
-/// 让模型把问题改写成 1–3 条检索词；失败时退回原问题前 60 字
+/// 让模型把问题改写成 1–3 条检索词；失败时退回原问题前 60 字。
+///
+/// 输入最近 4 条历史（各截 300 字符），低温、只输出 JSON。
+/// 模型给的查询词会 trim、丢弃空串并最多取 3 条；解析失败或取消以外的请求
+/// 错误都不报错，直接走兜底。取消错误原样上抛，让上层结束整个任务。
 pub async fn plan_queries(cfg: &Config, history: &[Value], cancel: &Cancel) -> Result<Vec<String>, PErr> {
     let start = history.len().saturating_sub(4);
     let recent = history[start..]
@@ -326,13 +368,7 @@ pub async fn plan_queries(cfg: &Config, history: &[Value], cancel: &Cancel) -> R
         }
     }
 
-    let fallback: String = last_user
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(60)
-        .collect();
+    let fallback = crate::util::squeeze_trunc(&last_user, 60);
     if fallback.trim().is_empty() {
         Ok(Vec::new())
     } else {
@@ -340,16 +376,8 @@ pub async fn plan_queries(cfg: &Config, history: &[Value], cancel: &Cancel) -> R
     }
 }
 
-fn extract_json_object(text: &str) -> Option<Value> {
-    let start = text.find('{')?;
-    let end = text.rfind('}')?;
-    if end <= start {
-        return None;
-    }
-    serde_json::from_str::<Value>(&text[start..=end]).ok()
-}
-
-/// 不支持原生工具调用的模型跑完后记一笔审计
+/// 不支持原生工具调用的模型跑完后记一笔审计：任务正文（最多 4000 字）与
+/// 是否联网。写入失败返回 ()，不影响调用方。
 pub fn log_direct_run(session_id: &str, task: &str, web_search: bool) {
     append_log(
         session_id,
@@ -365,6 +393,8 @@ pub fn log_direct_run(session_id: &str, task: &str, web_search: bool) {
 mod tests {
     use super::*;
 
+    /// 防回归：未知名丢弃、旧名映射到新目录、重复项去重；
+    /// terminal 关闭时只能留下 canvas，否则会把没配置的工具暴露给模型。
     #[test]
     fn tool_plan_filters_unknown_and_maps_legacy_names() {
         let raw = json!({
@@ -372,28 +402,30 @@ mod tests {
             "todo": true,
             "reason": "要跑命令",
         });
-        let plan = normalize_tool_plan(Some(&raw), true, false);
+        let plan = normalize_tool_plan(Some(&raw), true);
         assert_eq!(plan.tools, vec!["terminal", "canvas"], "log_read 应映射到 canvas");
         assert!(plan.todo);
 
-        let plan = normalize_tool_plan(Some(&raw), false, false);
+        let plan = normalize_tool_plan(Some(&raw), false);
         assert_eq!(plan.tools, vec!["canvas"], "terminal 关闭时只保留 canvas");
     }
 
+    /// 非对象输入不得 panic，应产出空规划（后续由调用方走兜底）。
     #[test]
     fn tool_plan_from_garbage_is_empty() {
-        let plan = normalize_tool_plan(Some(&json!("not an object")), true, true);
+        let plan = normalize_tool_plan(Some(&json!("not an object")), true);
         assert!(plan.tools.is_empty());
         assert!(!plan.todo);
     }
 
+    /// 兜底规划必须开放全部可用工具且 todo 默认开，确保规划失败不降低能力。
     #[test]
     fn fallback_plan_opens_available_tools() {
-        let plan = fallback_tool_plan(true, true);
+        let plan = fallback_tool_plan(true);
         assert!(plan.has("terminal"));
         assert!(plan.has("canvas"));
         assert!(plan.todo);
-        let none = fallback_tool_plan(false, false);
+        let none = fallback_tool_plan(false);
         assert_eq!(none.tools, vec!["canvas"]);
         assert!(none.todo);
     }

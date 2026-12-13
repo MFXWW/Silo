@@ -2,6 +2,9 @@
 //!
 //! 替代原先的 tools/silo-config.js：终端改设置不再需要 Node。
 //! 输出优先写标准输出（被重定向时可用），否则附到父进程控制台（双击 bat 时可见）。
+//!
+//! 入口是 [`maybe_run`]：只有参数里出现 `--config` 才会进入本模块，否则返回 `None`
+//! 让 `main` 继续启动窗口；执行后会先 `logger::set_quiet(true)` 避免日志污染输出。
 
 use std::io::Write;
 
@@ -9,6 +12,10 @@ use serde_json::{json, Value};
 
 use crate::{config, paths};
 
+/// 可在命令行修改的字段白名单（内部 key, 中文显示名）。
+///
+/// 同时用于 `show` 的表格顺序与 `set` 的合法字段校验；不在此表里的字段
+/// 即使 `config::save` 认识，命令行也无法修改。
 const FIELDS: &[(&str, &str)] = &[
     ("baseUrl", "API 地址"),
     ("model", "模型"),
@@ -25,6 +32,11 @@ const FIELDS: &[(&str, &str)] = &[
     ("terminalTimeout", "终端超时（秒）"),
 ];
 
+/// 把用户输入的字段名归一化为 `FIELDS` 中的内部 key。
+///
+/// 先做大小写无关精确匹配，再尝试常见别名（如 `base-url`、`temp`、`thinking`）。
+/// 大小写与连字符不敏感，但下划线不是合法分隔符（`vision_model` 无法识别）。
+/// 不认识的字段返回 `None`，由调用方报错。
 fn canonical(name: &str) -> Option<&'static str> {
     let key = name.trim().to_lowercase();
     let direct = FIELDS
@@ -51,6 +63,10 @@ fn canonical(name: &str) -> Option<&'static str> {
     })
 }
 
+/// 按字段类型把命令行字符串转换成 JSON 值。
+///
+/// 数值类字段解析失败时回退为原字符串（交给 `config::save` 做最终校验并报错），
+/// 布尔类只认 `true/1/yes/on`（大小写不敏感），其余字段一律按字符串处理。
 fn coerce(field: &str, value: &str) -> Value {
     match field {
         "temperature" => value
@@ -71,12 +87,19 @@ fn coerce(field: &str, value: &str) -> Value {
     }
 }
 
+/// 估算字符串在终端里的显示宽度：码点大于 U+1100 的按 2 列算（CJK/全角）。
+///
+/// 只用于对齐表格，不追求和所有终端完全一致。
 fn display_width(s: &str) -> usize {
     s.chars()
         .map(|c| if (c as u32) > 0x1100 { 2 } else { 1 })
         .sum()
 }
 
+/// 渲染当前设置的文本表格。
+///
+/// 取值来自 `config::public_config()`（敏感字段已剔除）；系统提示词超 40 字截断，
+/// 终端开关显示为「开/关」，空值显示「（空）」。末尾附上 API Key 状态与配置路径。
 fn show() -> String {
     let c = config::public_config();
     let field = |id: &str| -> String {
@@ -113,6 +136,7 @@ fn show() -> String {
     out
 }
 
+/// 生成 `--config` 的帮助文本（用法、可用字段、示例）。
 fn usage() -> String {
     format!(
         "\r\nSilo 设置（命令行入口；应用内 Ctrl+, 亦可直接修改）\r\n\r\n\
@@ -132,6 +156,9 @@ fn usage() -> String {
     )
 }
 
+/// 输出一段文本：优先写 stdout，失败时（GUI 子系统无控制台句柄）回落到 `CONOUT$`。
+///
+/// 忽略所有写入错误：命令行工具在输出失败时也无法再告知用户。
 fn emit(text: &str) {
     // 被重定向时标准输出有效；双击 bat 时没有控制台句柄，回落到 CONOUT$
     if std::io::stdout().write_all(text.as_bytes()).is_ok() {
@@ -143,6 +170,10 @@ fn emit(text: &str) {
     }
 }
 
+/// 执行 `--config` 后的子命令，返回进程退出码（0 成功 / 1 失败）。
+///
+/// `args` 为去掉 `--config` 与 `--data` 后的剩余参数。空参数或 `help` 打印用法；
+/// 未知命令返回错误文本并附用法。输出统一经 [`emit`] 写入。
 fn run(args: &[String]) -> i32 {
     if args.is_empty() || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
         emit(&usage());
@@ -158,6 +189,10 @@ fn run(args: &[String]) -> i32 {
                 let raw = rest.first().ok_or("缺少字段名")?;
                 let field = canonical(raw).ok_or_else(|| format!("未知字段：{}", raw))?;
                 let value = rest[1..].join(" ");
+                // 不带值时以前会静默把字段置空，这里明确报错
+                if value.trim().is_empty() {
+                    return Err(format!("字段 {} 缺少值（用法：set {} <值>）", raw, raw));
+                }
                 let mut patch = serde_json::Map::new();
                 patch.insert(field.to_string(), coerce(field, &value));
                 config::save(Some(&patch))?;
@@ -201,6 +236,8 @@ fn run(args: &[String]) -> i32 {
     }
 }
 
+/// Windows：把进程附着到父进程控制台，让双击 bat 时的输出可见。
+/// 失败（如没有父控制台）时静默忽略，后续 `emit` 会尝试 `CONOUT$`。
 #[cfg(windows)]
 fn attach_console() {
     use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
@@ -209,12 +246,19 @@ fn attach_console() {
     }
 }
 
+/// 非 Windows 平台无需附着控制台。
 #[cfg(not(windows))]
 fn attach_console() {}
 
-/// 命中 `--config` 时执行命令行模式并返回退出码；否则返回 None，继续启动窗口
+/// 命中 `--config` 时执行命令行模式并返回退出码；否则返回 None，继续启动窗口。
+///
+/// 副作用：附着父控制台、关掉 stdout 日志（文件日志照写）；若带 `--data`/`-d`/
+/// `--data=<目录>`，先写入 `SILO_DATA` 环境变量供后续 `paths` 使用。
+///
+/// `--data` 可以出现在 `--config` 前后，解析后从参数流里移除，其余参数原序交给 [`run`]。
 pub fn maybe_run() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // 没有 --config 就是普通 GUI 启动，尽快返回
     let pos = args.iter().position(|a| a == "--config")?;
     attach_console();
     crate::logger::set_quiet(true);
@@ -229,11 +273,23 @@ pub fn maybe_run() -> Option<i32> {
             continue;
         }
         if args[i] == "--data" || args[i] == "-d" {
-            data_dir = args.get(i + 1).cloned();
+            // 作为最后一个参数（或后跟另一个选项）时不能静默当作没写
+            match args.get(i + 1) {
+                Some(v) if !v.starts_with('-') => data_dir = Some(v.clone()),
+                _ => {
+                    emit("\r\n--data 缺少目录参数\r\n");
+                    return Some(1);
+                }
+            }
             i += 2;
             continue;
         }
         if let Some(v) = args[i].strip_prefix("--data=") {
+            // `--data=` 空值同样视为缺参数
+            if v.trim().is_empty() {
+                emit("\r\n--data 缺少目录参数\r\n");
+                return Some(1);
+            }
             data_dir = Some(v.to_string());
             i += 1;
             continue;

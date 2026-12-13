@@ -60,7 +60,7 @@
               sessionId: o.sessionId,
               plan: o.plan,
               progress: o.progress,
-              mode: o.mode,
+              toolPlan: o.toolPlan,
             },
           },
           { runId: '' }
@@ -80,7 +80,7 @@
               sessionId: o.sessionId,
               plan: o.plan,
               progress: o.progress,
-              mode: o.mode,
+              toolPlan: o.toolPlan,
               resume: o.resume || 'continue',
             },
           },
@@ -125,8 +125,8 @@
       },
     },
     theme: {
-      set: function (theme, source) {
-        return call('theme_set', { theme: theme, source: source }, { ok: true });
+      set: function (theme) {
+        return call('theme_set', { theme: theme }, { ok: true });
       },
     },
     app: {
@@ -140,7 +140,7 @@
         return call('app_preview', { path: path || '' }, { error: '预览失败' });
       },
       openExternal: function (url) {
-        return call('open_external', { url: url || '' }, { ok: false });
+        return call('open_external', { url: url || '' }, { ok: false, error: '打开链接失败' });
       },
     },
     canvas: {

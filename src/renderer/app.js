@@ -26,6 +26,31 @@
   const MODEL_FALLBACK = 'deepseek-flash';
   const DEFAULT_BASE_URL = 'https://api.deepseek.com';
 
+  /* ---------------- localStorage 小工具（静默失败） ---------------- */
+  function lsGet(key, fallback = '') {
+    try {
+      const v = localStorage.getItem(key);
+      return v == null ? fallback : v;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function lsSet(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {}
+  }
+
+  function lsJson(key, fallback) {
+    try {
+      const v = JSON.parse(lsGet(key, ''));
+      return v == null ? fallback : v;
+    } catch {
+      return fallback;
+    }
+  }
+
   const state = {
     sessions: [],
     activeId: null,
@@ -47,7 +72,6 @@
     menuRecent: [],
     todoCursor: 0,
     todoEdit: '',
-    todoUndo: null,
     planOpen: false,
   };
 
@@ -68,7 +92,7 @@
     state.theme = resolveTheme();
     document.documentElement.dataset.theme = state.theme;
     try {
-      silo.theme.set(state.theme, state.themeSource);
+      silo.theme.set(state.theme);
     } catch {}
   }
 
@@ -134,25 +158,20 @@
    * ========================================================= */
 
   function persistUi() {
-    try {
-      localStorage.setItem(
-        K_UI,
-        JSON.stringify({
-          themeSource: state.themeSource,
-          material: state.material,
-          webSearch: state.webSearch,
-          allowAll: state.allowAll,
-          planOpen: state.planOpen,
-        })
-      );
-    } catch {}
+    lsSet(
+      K_UI,
+      JSON.stringify({
+        themeSource: state.themeSource,
+        material: state.material,
+        webSearch: state.webSearch,
+        allowAll: state.allowAll,
+        planOpen: state.planOpen,
+      })
+    );
   }
 
   function loadUi() {
-    let ui = {};
-    try {
-      ui = JSON.parse(localStorage.getItem(K_UI) || '{}');
-    } catch {}
+    const ui = lsJson(K_UI, {});
     state.themeSource = ['system', 'light', 'dark'].includes(ui.themeSource) ? ui.themeSource : 'system';
     state.material = MATERIALS.includes(ui.material) ? ui.material : 'acrylic';
     state.webSearch = !!ui.webSearch;
@@ -198,9 +217,7 @@
 
   function persistSessions(immediate = false) {
     clearTimeout(saveTimer);
-    try {
-      localStorage.setItem(K_ACTIVE, state.activeId || '');
-    } catch {}
+    lsSet(K_ACTIVE, state.activeId || '');
     if (immediate) pushSessions();
     else saveTimer = setTimeout(pushSessions, 260);
   }
@@ -285,14 +302,26 @@
     } catch {
       state.sessions = [];
     }
-    let active = '';
-    try {
-      active = localStorage.getItem(K_ACTIVE) || '';
-    } catch {}
+    let active = lsGet(K_ACTIVE, '');
     state.activeId = state.sessions.some((c) => c.id === active) ? active : state.sessions[0]?.id || null;
   }
 
   const activeSession = () => state.sessions.find((c) => c.id === state.activeId) || null;
+
+  /** 新的助手占位消息（流式写入的目标） */
+  function newAssistantMessage() {
+    return {
+      id: uid(),
+      role: 'assistant',
+      content: '',
+      steps: [],
+      phase: 'prepare',
+      sources: [],
+      status: 'streaming',
+      model: state.config?.model || MODEL_FALLBACK,
+      ts: Date.now(),
+    };
+  }
 
   /* ---- 画布坞同步（宿主脚本负责渲染） ---- */
   function syncCanvasSession() {
@@ -348,6 +377,7 @@
     }
     state.activeId = id;
     state.cursor = -1;
+    state.todoCursor = 0;
     state.planOpen = !!(state.sessions.find((c) => c.id === id)?.plan || []).length;
     persistSessions(true);
     renderSessions();
@@ -663,6 +693,7 @@
    * ========================================================= */
 
   const todoExpanded = new Set();
+  const todoKey = (session, t) => `${session.id}:${t.id}`;
 
   function ensurePlan(session) {
     if (!session) return [];
@@ -940,7 +971,7 @@
       }
       li.append(dot, title);
 
-      if (todoExpanded.has(t.id) && (t.detail || t.criteria)) {
+      if (todoExpanded.has(todoKey(session, t)) && (t.detail || t.criteria)) {
         const d = document.createElement('span');
         d.className = 'detail';
         d.textContent = [t.criteria ? `完成标准：${t.criteria}` : '', t.detail].filter(Boolean).join('\n');
@@ -954,8 +985,9 @@
       li.addEventListener('click', (e) => {
         if (e.target.closest('input')) return;
         state.todoCursor = i;
-        if (todoExpanded.has(t.id)) todoExpanded.delete(t.id);
-        else todoExpanded.add(t.id);
+        const key = todoKey(session, t);
+        if (todoExpanded.has(key)) todoExpanded.delete(key);
+        else todoExpanded.add(key);
         renderTodos(session);
         focusTodo(i);
       });
@@ -1023,8 +1055,9 @@
     if (!s) return;
     const t = s.plan[state.todoCursor];
     if (!t) return;
-    if (todoExpanded.has(t.id)) todoExpanded.delete(t.id);
-    else todoExpanded.add(t.id);
+    const key = todoKey(s, t);
+    if (todoExpanded.has(key)) todoExpanded.delete(key);
+    else todoExpanded.add(key);
     renderTodos(s);
     focusTodo(state.todoCursor);
   }
@@ -1058,7 +1091,7 @@
     const t = session.plan[index];
     if (!t) return;
     t.state = t.state === 'done' ? 'pending' : 'done';
-    if (t.state === 'done') todoExpanded.delete(t.id);
+    if (t.state === 'done') todoExpanded.delete(todoKey(session, t));
     commitPlan(session);
   }
 
@@ -1069,18 +1102,14 @@
       sessionId: session.id,
       at: index,
       item: removed,
-      timer: setTimeout(() => (state.todoUndo = null), 6000),
     };
-    state.todoUndo = undo;
     commitPlan(session);
     toast(`已删除「${removed.title}」`, '', {
       label: '撤销',
       run: () => {
-        clearTimeout(undo.timer);
         const target = state.sessions.find((c) => c.id === undo.sessionId);
         if (!target) return;
         target.plan.splice(Math.min(undo.at, target.plan.length), 0, undo.item);
-        state.todoUndo = null;
         commitPlan(target);
       },
     });
@@ -1419,27 +1448,42 @@
   function applyStream() {
     const run = state.run;
     if (!run) return;
-    const el = document.querySelector(`.msg[data-id="${run.message.id}"]`);
+    const el = run.dom?.el?.isConnected
+      ? run.dom.el
+      : document.querySelector(`.msg[data-id="${run.message.id}"]`);
     if (!el) return;
+    // 一帧内反复查到的是同一批节点，缓存到 run 上
+    if (el !== run.dom?.el) {
+      run.dom = {
+        el,
+        content: el.querySelector('.content'),
+        steps: el.querySelector('.steps'),
+        stepsBody: el.querySelector('.steps-body'),
+        stepsCount: el.querySelector('.steps-count'),
+        sources: el.querySelector('.sources'),
+      };
+    }
+    const dom = run.dom;
     const m = run.message;
     const stick = nearBottom();
-    el.querySelector('.content').innerHTML = mdHtml(m.content || '');
+    dom.content.innerHTML = mdHtml(m.content || '');
 
     const steps = Array.isArray(m.steps) ? m.steps : [];
-    const hasSteps = visibleSteps(steps).length > 0;
-    const box = el.querySelector('.steps');
+    const shown = visibleSteps(steps);
+    const hasSteps = shown.length > 0;
+    const box = dom.steps;
     box.hidden = !hasSteps;
     if (hasSteps) {
-      const body = box.querySelector('.steps-body');
+      const body = dom.stepsBody;
       const stickThink = body.scrollHeight - body.scrollTop - body.clientHeight < 48;
       const prevTop = body.scrollTop;
       body.innerHTML = stepsHtml(steps);
-      box.querySelector('.steps-count').textContent = `${visibleSteps(steps).length} 步`;
+      dom.stepsCount.textContent = `${shown.length} 步`;
       body.scrollTop = stickThink ? body.scrollHeight : prevTop;
     }
 
     if (m.sources?.length) {
-      const sbox = el.querySelector('.sources');
+      const sbox = dom.sources;
       sbox.hidden = false;
       sbox.innerHTML = sourcesHtml(m.sources);
     }
@@ -1714,17 +1758,7 @@
         ...(m.role === 'assistant' && m.reasoning ? { reasoning: m.reasoning } : {}),
       }));
 
-    const asst = {
-      id: uid(),
-      role: 'assistant',
-      content: '',
-      steps: [],
-      phase: 'prepare',
-      sources: [],
-      status: 'streaming',
-      model: state.config?.model || MODEL_FALLBACK,
-      ts: Date.now(),
-    };
+    const asst = newAssistantMessage();
     session.messages.push(asst);
     session.updatedAt = Date.now();
     state.planOpen = session.plan.length > 0;
@@ -1841,17 +1875,7 @@
     if (session.autoTitle) session.title = titleFrom(text || images[0]?.name || atts[0]?.name || '新任务');
     session.updatedAt = Date.now();
 
-    const asst = {
-      id: uid(),
-      role: 'assistant',
-      content: '',
-      steps: [],
-      phase: 'prepare',
-      sources: [],
-      status: 'streaming',
-      model: state.config?.model || MODEL_FALLBACK,
-      ts: Date.now(),
-    };
+    const asst = newAssistantMessage();
     session.messages.push(asst);
 
     ta.value = '';
@@ -1908,17 +1932,7 @@
       renderThread();
       return;
     }
-    const asst = {
-      id: uid(),
-      role: 'assistant',
-      content: '',
-      steps: [],
-      phase: 'prepare',
-      sources: [],
-      status: 'streaming',
-      model: state.config?.model || MODEL_FALLBACK,
-      ts: Date.now(),
-    };
+    const asst = newAssistantMessage();
     session.messages.push(asst);
     session.updatedAt = Date.now();
     persistSessions(true);
@@ -2357,19 +2371,13 @@
   }
 
   function loadMenuRecent() {
-    try {
-      const j = JSON.parse(localStorage.getItem(K_MENU) || '[]');
-      state.menuRecent = Array.isArray(j) ? j.filter((x) => typeof x === 'string').slice(0, 12) : [];
-    } catch {
-      state.menuRecent = [];
-    }
+    const j = lsJson(K_MENU, []);
+    state.menuRecent = Array.isArray(j) ? j.filter((x) => typeof x === 'string').slice(0, 12) : [];
   }
 
   function rememberMenu(id) {
     state.menuRecent = [id, ...state.menuRecent.filter((x) => x !== id)].slice(0, 12);
-    try {
-      localStorage.setItem(K_MENU, JSON.stringify(state.menuRecent));
-    } catch {}
+    lsSet(K_MENU, JSON.stringify(state.menuRecent));
   }
 
   function simpleItems() {
@@ -2491,16 +2499,21 @@
         (it.hint ? '<span class="hint">' + esc(it.hint) + '</span>' : '') +
         '<span class="key">' + esc(it.key || '') + '</span>';
       btn.addEventListener('click', () => runMenuItem(i));
-      btn.addEventListener('mousemove', () => {
-        if (state.menu.cursor === i) return;
-        state.menu.cursor = i;
-        $$('#paletteList .palette-item').forEach((el, n) => {
-          el.classList.toggle('is-cursor', n === i);
-          el.setAttribute('aria-selected', String(n === i));
-        });
-      });
       box.appendChild(btn);
     });
+
+    // 鼠标移动只绑一条委托监听，避免每次渲染 N 个监听器
+    box.onmousemove = (e) => {
+      const btn = e.target.closest('.palette-item');
+      if (!btn) return;
+      const i = items.findIndex((it) => it.id === btn.dataset.id);
+      if (i < 0 || state.menu.cursor === i) return;
+      state.menu.cursor = i;
+      $$('.palette-item', box).forEach((el, n) => {
+        el.classList.toggle('is-cursor', n === i);
+        el.setAttribute('aria-selected', String(n === i));
+      });
+    };
 
     foot.innerHTML = showTabs
       ? '<kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>←</kbd><kbd>→</kbd> 翻页 · <kbd>Enter</kbd> 执行 · <kbd>/</kbd> 搜索 · <kbd>Esc</kbd> 关闭'
@@ -3783,8 +3796,15 @@
     silo.agent.onEvent(({ runId, event }) => {
       const run = state.run;
       if (!run) {
-        if (!state.pendingEvents.has(runId)) state.pendingEvents.set(runId, []);
-        state.pendingEvents.get(runId).push(event);
+        if (!state.pendingEvents.has(runId)) {
+          // 正常情况下一启动就会被取走；这里只防异常 runId 无限堆积
+          if (state.pendingEvents.size >= 8) {
+            state.pendingEvents.delete(state.pendingEvents.keys().next().value);
+          }
+          state.pendingEvents.set(runId, []);
+        }
+        const buf = state.pendingEvents.get(runId);
+        if (buf.length < 500) buf.push(event);
         return;
       }
       if (run.runId && run.runId !== runId) return;

@@ -23,13 +23,6 @@
     return `<pre class="sui-pre">${esc(text || '')}</pre>`;
   }
 
-  function el(tag, cls, html) {
-    const node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (html != null) node.innerHTML = html;
-    return node;
-  }
-
   function fmtSize(n) {
     if (!n) return '';
     if (n < 1024) return n + ' B';

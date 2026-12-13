@@ -1,5 +1,23 @@
+//! 统一任务循环：把一次用户请求从「规划 -> 执行工具 -> 观察 -> 交付」跑完。
+//!
+//! 与相邻模块的分工：
+//! - `engine`：负责单轮模型调用（`run_round`）与工具实现派发（`execute_tool`），
+//!   本模块只编排，不关心 HTTP/SSE 细节；
+//! - `prompt`：开工前的工具规划结果（`ToolPlan`）和各类提示词片段；
+//! - `messages`：把会话历史与状态文档拼成 API 需要的消息数组；
+//! - `state`：六节状态文档（`state_doc`）与旁路 JSONL 审计日志（`append_log`）；
+//! - `policy` + `approval`：工具风险判断与人工审批；
+//! - `hub::canvases`：画布工作区状态与画布事件，作为每轮的额外上下文。
+//!
+//! `run_task` 的生命周期：
+//! 1. 组装 system / history / 状态文档，必要时先做一次低温澄清（`clarify`）；
+//! 2. 主循环：每轮问模型一次；有工具调用就按序执行并收集结果与证据；
+//!    没有任何工具调用即视为已作答，跳出循环；
+//! 3. deliver：把最后一轮工具输出与证据摘要显式回填，让模型给出最终答复；
+//! 4. 流式下发答复 -> 写审计日志 -> emit `done`。
+
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 
 use serde_json::{json, Map, Value};
 
@@ -7,23 +25,35 @@ use crate::approval::Approver;
 use crate::cancel::Cancel;
 use crate::config::Config;
 use crate::provider::{self, PErr};
-use crate::util::now_ms;
+use crate::util::{extract_json_object, now_ms, sstr};
 
 use super::engine::{run_round, Emit};
-use super::events::t;
+use super::events::{add_usage, make_step, update_step, t};
+use super::messages::{build_direct_messages, to_api_messages};
 use super::policy;
 use super::prompt::{helper_model, tool_title, ToolPlan};
 use super::state::{append_log, state_doc};
 use super::tools::{state_tools, Outcome};
 
+/// 单轮模型回复里最多执行多少个工具调用；超出的调用被直接丢弃，防止一次爆炸执行。
 const MAX_TOOL_ROUNDS: usize = 6;
+
+/// 任务主循环的宽松硬上限：只防「工具一直失败且 idle 检测没触发」的死循环，
+/// 正常任务远达不到；到达后发一条说明并跳出循环进入交付。
+const MAX_ROUNDS: usize = 300;
+
+/// 澄清阶段最多问几个问题（假设清单同样受此上限约束）。
 const MAX_CLARIFY_QUESTIONS: usize = 3;
 
+/// 澄清阶段的 system 提示：要求只输出 `{"questions":[...],"assumptions":[...]}` 的纯 JSON。
 const CLARIFY_PROMPT: &str = "【澄清】你要判断用户任务里有没有必须由用户补全、否则容易做错的信息。
 最多提 3 个问题；如果任务已经足够清楚，questions 就留空。
 同时给出：在拿不到回答时你准备采用的假设（assumptions），要具体、可执行。
 只输出一个 JSON 对象，不要 Markdown、不要解释：{\"questions\":[\"...\"],\"assumptions\":[\"...\"]}";
 
+/// todo 模式的阶段提示：规定「计划项 + 可判定完成标准 + 证据」的推进纪律。
+///
+/// 这段文字直接决定模型会不会胡乱反复调工具，改之前先想清楚对行为的影响。
 const PHASE_PROMPT: &str = "【工作阶段】
 你在执行一个任务。以下是持续更新的状态文档，它是你唯一的上下文依据。
 规则：
@@ -35,6 +65,7 @@ const PHASE_PROMPT: &str = "【工作阶段】
 - 计划完成、且证据足以支撑结论时，直接给出最终答复，不要再调用工具。
 - 被用户打断时停止当前动作，把进度留在状态文档里。";
 
+/// 两种模式共用的工作区提示：说明 todo / terminal / canvas 三个工具各自管什么。
 const WORKSPACE_PROMPT: &str = "【工作区】
 你通过三个工具控制整个工作区：
 - todo：维护计划与状态文档；
@@ -45,77 +76,30 @@ const WORKSPACE_PROMPT: &str = "【工作区】
 
 文件画布只读；任何写入都用 terminal。网页检索用 browser 画布的 search/open/read，不要臆造来源。";
 
+/// 直连模式（`tool_plan.todo == false`）的提示：一次性完成请求，不建计划。
 const DIRECT_PROMPT: &str = "【当前任务】
 直接完成用户请求：需要时调用可用工具，完成后用最终答复说明结论与依据。
 - 不要调用没有提供的工具，也不要编造没有执行过的操作或结果。
 - 命令优先非交互；涉及写入时说明改了什么。
 - 用户只是闲聊或提问时不必调用工具，直接回答。";
 
-fn to_api_messages(messages: &[Value], with_reasoning: bool) -> Vec<Value> {
-    messages
-        .iter()
-        .map(|m| {
-            if with_reasoning {
-                super::engine::to_api_message_with_reasoning(m)
-            } else {
-                super::engine::to_api_message(m)
-            }
-        })
-        .collect()
-}
-
+/// 把当前计划与进度文档一起推给界面：先发 PLAN 再发 PROGRESS。
+///
+/// 界面侧两个事件独立处理（plan 整体替换、progress 浅合并），先后无硬依赖；
+/// 成对发出只是为了两次状态变更在同一次渲染里到达。
+/// 只读参数，不修改 `plan` / `progress`；调用方自负责决定何时推送。
 fn push_plan(plan: &[Value], progress: &Value, emit: Emit<'_>) {
     emit(json!({ "type": t::PLAN, "plan": plan }));
     emit(json!({ "type": t::PROGRESS, "progress": progress }));
 }
 
-fn emit_step(emit: Emit<'_>, step: &Value) {
-    emit(json!({ "type": t::STEP, "step": step }));
-}
-
-fn make_step(emit: Emit<'_>, seq: &AtomicUsize, kind: &str, extra: Map<String, Value>) -> Value {
-    let n = seq.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut s = Map::new();
-    s.insert("id".into(), json!(format!("st{}", n)));
-    s.insert("kind".into(), json!(kind));
-    s.insert("state".into(), json!("running"));
-    for (k, v) in extra {
-        s.insert(k, v);
-    }
-    let v = Value::Object(s);
-    emit_step(emit, &v);
-    v
-}
-
-fn update_step(emit: Emit<'_>, step: &mut Value, patch: Value) {
-    if let (Value::Object(s), Value::Object(p)) = (&mut *step, patch) {
-        for (k, v) in p {
-            s.insert(k, v);
-        }
-    }
-    emit_step(emit, step);
-}
-
-fn add_usage(usage: &mut Value, u: Option<&Value>) {
-    let Some(u) = u else { return };
-    for key in ["prompt_tokens", "completion_tokens", "total_tokens"] {
-        let add = u.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let cur = usage.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        usage[key] = json!(cur + add);
-    }
-    let cached = u
-        .get("prompt_cache_hit_tokens")
-        .and_then(|v| v.as_f64())
-        .or_else(|| {
-            u.get("prompt_tokens_details")
-                .and_then(|d| d.get("cached_tokens"))
-                .and_then(|v| v.as_f64())
-        })
-        .unwrap_or(0.0);
-    let cur = usage.get("cached_tokens").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    usage["cached_tokens"] = json!(cur + cached);
-}
-
+/// 组装 todo 模式下一轮请求的消息数组。
+///
+/// 顺序：system -> 原始任务（逐字）-> 工作区目录 -> 历史 -> 状态文档 -> `extra`。
+/// 刻意把稳定前缀（system / 任务 / 历史）放前、每轮变化的状态文档与 `extra` 放后，
+/// 目的是尽量命中服务端的前缀缓存；调整顺序前先确认缓存收益没被破坏。
+///
+/// `extra` 承载本轮专有的提示（当前计划项、画布状态/事件、上一轮工具结果）。
 fn build_messages(
     system: &str,
     original_task: &str,
@@ -126,7 +110,7 @@ fn build_messages(
     history: &[Value],
     extra: &str,
 ) -> Vec<Value> {
-    let doc = state_doc(original_task, plan, progress, evidence, "");
+    let doc = state_doc(original_task, plan, progress, evidence);
     let mut messages = vec![
         json!({ "role": "system", "content": system }),
         json!({ "role": "user", "content": format!("原始任务（逐字保留，不要改写）：\n{}", original_task) }),
@@ -144,7 +128,10 @@ fn build_messages(
 }
 
 /// 收尾（deliver）请求要补回的工具证据：最后一轮工具输出 + 已执行命令/结果摘要。
-/// 工具结果不在持久化 history 里，只能在 extra 中显式带上，总长受 8000 字符约束。
+///
+/// 工具结果不在持久化 history 里，只能在 `extra` 中显式带上；总长受 8000 字符约束，
+/// 超预算时从**最早**的证据行开始放弃（最近的命令往往是结论依据），observation 永不丢弃。
+/// 返回拼接好的纯文本块，可能是空串（没有 observation 也没有 evidence）。
 fn carried_evidence(observation: &str, evidence: &[String]) -> String {
     let mut out = String::new();
     if !observation.is_empty() {
@@ -170,18 +157,7 @@ fn carried_evidence(observation: &str, evidence: &[String]) -> String {
     out
 }
 
-fn build_direct_messages(system: &str, history: &[Value], workspace: &str, extra: &str) -> Vec<Value> {
-    let mut messages = vec![json!({ "role": "system", "content": system })];
-    if !workspace.is_empty() {
-        messages.push(json!({ "role": "system", "content": format!("工作区目录：{}", workspace) }));
-    }
-    messages.extend(history.iter().cloned());
-    if !extra.is_empty() {
-        messages.push(json!({ "role": "system", "content": extra }));
-    }
-    messages
-}
-
+/// 把连续空白压成单空格，再截取前 `n` 个字符；用于把长命令塞进 step 标题。
 fn short(text: &str, n: usize) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -191,15 +167,18 @@ fn short(text: &str, n: usize) -> String {
         .collect::<String>()
 }
 
+/// 生成给人看的步骤标题：终端 / 画布 / 计划各有一套措辞，未知工具回落到通用格式。
+///
+/// 这里只做展示，不参与执行；`call.args` 里字段缺失一律降级为「…」而不是报错。
 fn tool_title_of(call: &super::engine::ToolCall) -> String {
-    let action = call.args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let action = sstr(&call.args, "action");
     match call.name.as_str() {
         "terminal" => match action {
             "exec" | "run" => format!(
                 "终端{}：{}",
                 if action == "run" { "（后台）" } else { "" },
                 {
-                    let c = short(call.args.get("command").and_then(|v| v.as_str()).unwrap_or(""), 70);
+                    let c = short(sstr(&call.args, "command"), 70);
                     if c.is_empty() { "…".to_string() } else { c }
                 }
             ),
@@ -212,13 +191,13 @@ fn tool_title_of(call: &super::engine::ToolCall) -> String {
             other => format!("终端：{}", other),
         },
         "canvas" => {
-            let op = call.args.get("op").and_then(|v| v.as_str()).unwrap_or("");
-            let ty = call.args.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let op = sstr(&call.args, "op");
+            let ty = sstr(&call.args, "type");
             match action {
                 "open" => format!("画布：打开 {}", if ty.is_empty() { "…" } else { ty }),
                 "operate" | "" => format!(
                     "画布：{} {}",
-                    call.args.get("canvasId").and_then(|v| v.as_str()).unwrap_or(""),
+                    sstr(&call.args, "canvasId"),
                     if op.is_empty() { "操作" } else { op }
                 ),
                 "define" => format!(
@@ -238,8 +217,7 @@ fn tool_title_of(call: &super::engine::ToolCall) -> String {
                 .get("title")
                 .and_then(|v| v.as_str())
                 .or_else(|| call.args.get("id").and_then(|v| v.as_str()))
-                .unwrap_or("");
-            let t: String = title.chars().take(40).collect();
+                .unwrap_or("");            let t: String = title.chars().take(40).collect();
             if action == "doc" {
                 return format!(
                     "状态文档：{}",
@@ -263,6 +241,8 @@ fn tool_title_of(call: &super::engine::ToolCall) -> String {
     }
 }
 
+/// 取工具的风险等级：terminal / canvas 交各自模块按参数判断（例如只读命令按 read），
+/// 其余工具一律按只读处理。
 fn risk_of_tool(name: &str, args: &Value) -> &'static str {
     match name {
         "terminal" => crate::terminal::risk(args),
@@ -271,7 +251,10 @@ fn risk_of_tool(name: &str, args: &Value) -> &'static str {
     }
 }
 
-/// 同一会话里的连续 write 不重复审批
+/// 「同类操作只审批一次」的豁免键：同一 terminal 会话的连续 write 共用一次审批。
+///
+/// 返回 `None` 表示不享受豁免（每次都问）。键只看会话 id、不看写入内容，
+/// 也就是说首次批准之后，该会话后续的所有 write 都会直接放行。
 fn approval_key(name: &str, args: &Value) -> Option<String> {
     if name == "terminal" && args.get("action").and_then(|v| v.as_str()) == Some("write") {
         let sid = args.get("session").and_then(|v| v.as_str()).unwrap_or("main");
@@ -280,21 +263,39 @@ fn approval_key(name: &str, args: &Value) -> Option<String> {
     None
 }
 
+/// 执行单个工具调用时需要的上下文。
+///
+/// 计划 / 进度 / 证据用可变借用传入，让 `todo` 工具能在执行过程中就地改写状态；
+/// 其余字段是一次任务内固定不变的配置与标识。
 struct TaskCtx<'a> {
+    /// 全局配置：终端超时、搜索上限等
     cfg: &'a Config,
+    /// 计划项数组，`todo` 工具会就地增删改
     plan: &'a mut Vec<Value>,
+    /// 状态文档对应的结构化进度（status / assumptions 等）
     progress: &'a mut Value,
+    /// 证据清单：一行一条「命令 + 退出码 + 摘要」，会随轮次累积
     evidence: &'a mut Vec<String>,
+    /// 检索来源累计，旧版 web_search 会往里追加
     sources: &'a mut Vec<Value>,
+    /// 会话 id，用于日志路径、画布归属与环境变量注入
     session_id: &'a str,
+    /// 工作区目录，终端命令的 cwd
     workspace: &'a str,
+    /// 单次终端命令的超时秒数
     timeout: u64,
+    /// 旧版联网检索是否可用（canvas 的浏览器画布也依赖它）
     web_search: bool,
+    /// 取消令牌，透传给终端/画布以支持中断
     cancel: &'a Cancel,
-    emit: Emit<'a>,
-    step_id: &'a str,
 }
 
+/// 按工具名派发到具体实现；返回值第二项表示「计划/进度可能被改动」。
+///
+/// 只有 `todo`（以及旧名 `deliver`）会返回 `true`，主循环据此在工具执行后补推一次
+/// plan/progress 事件；terminal / canvas / 旧版检索工具恒为 `false`。
+/// 未知工具不中断任务，而是返回一个失败 `Outcome`，让模型自己纠错。
+/// 注意：`ctx` 里的 plan/progress/evidence 是可变借用，执行期间会被就地改写。
 async fn exec_tool(name: &str, args: &Value, ctx: TaskCtx<'_>) -> (Outcome, bool) {
     match name {
         "terminal" => {
@@ -347,8 +348,6 @@ async fn exec_tool(name: &str, args: &Value, ctx: TaskCtx<'_>) -> (Outcome, bool
                 ctx.cfg,
                 ctx.cancel,
                 ctx.sources,
-                ctx.emit,
-                ctx.step_id,
             )
             .await,
             false,
@@ -360,6 +359,7 @@ async fn exec_tool(name: &str, args: &Value, ctx: TaskCtx<'_>) -> (Outcome, bool
     }
 }
 
+/// 本轮实际挂到 API 请求里的工具 schema（canvas 始终开放，terminal/todo 看规划）。
 fn tool_specs(cfg: &Config, plan: &ToolPlan) -> Vec<Value> {
     // canvas 默认始终开放：它是「不再新增 GUI 工具」的补偿，也是可见工作区的入口
     let mut tools = vec![crate::canvas::tool_spec()];
@@ -372,6 +372,10 @@ fn tool_specs(cfg: &Config, plan: &ToolPlan) -> Vec<Value> {
     tools
 }
 
+/// 本轮「允许调用」的工具名与默认风险等级，用于「未知工具」判定与审批判断。
+///
+/// 与 `tool_specs` 的区别：这里只是名字清单，可以保留旧会话里已废弃的工具名，
+/// 让续跑的老会话仍能执行其历史工具调用。
 fn all_tools(cfg: &Config, plan: &ToolPlan) -> Vec<(&'static str, &'static str)> {
     let mut v: Vec<(&'static str, &'static str)> = vec![("canvas", policy::RISK_READ)];
     if cfg.terminal_enabled && plan.has("terminal") {
@@ -393,16 +397,9 @@ fn all_tools(cfg: &Config, plan: &ToolPlan) -> Vec<(&'static str, &'static str)>
     v
 }
 
-/// 从模型输出里抠出第一个 JSON 对象（允许包在 ```json 里）
-fn extract_json_object(text: &str) -> Option<Value> {
-    let start = text.find('{')?;
-    let end = text.rfind('}')?;
-    if end <= start {
-        return None;
-    }
-    serde_json::from_str::<Value>(&text[start..=end]).ok()
-}
-
+/// 读取字符串数组字段，过滤空串并限制条数；单条最长 300 字符。
+///
+/// 输入是模型返回的 JSON 对象，字段缺失/类型不对一律返回空 `Vec`，不报错。
 fn string_list(obj: &Value, key: &str, limit: usize) -> Vec<String> {
     obj.get(key)
         .and_then(|v| v.as_array())
@@ -417,7 +414,11 @@ fn string_list(obj: &Value, key: &str, limit: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 一次低温澄清：最多 3 问 + 假设清单。失败不阻塞主流程。
+/// 一次低温澄清：最多 3 问 + 假设清单，失败不阻塞主流程。
+///
+/// 流程：发一个 30s 超时的非流式 JSON 请求 -> 解出 questions / assumptions -> emit `clarify`。
+/// 模型问到问题却没给假设时补一条兜底假设，保证「拿不到回答也能继续」。
+/// Err：取消（`is_cancelled`）由调用方直接上抛；其他错误调用方仅记日志后跳过。
 async fn clarify(
     cfg: &Config,
     original_task: &str,
@@ -439,34 +440,38 @@ async fn clarify(
     let res = provider::request_json(cfg, &payload, cancel, 30_000).await?;
     let text = provider::message_content(&res);
     let obj = extract_json_object(&text).unwrap_or_else(|| json!({}));
-    let mut questions = string_list(&obj, "questions", MAX_CLARIFY_QUESTIONS);
+    // string_list 内部已按 limit 截断，这里无需再 truncate
+    let questions = string_list(&obj, "questions", MAX_CLARIFY_QUESTIONS);
     let mut assumptions = string_list(&obj, "assumptions", MAX_CLARIFY_QUESTIONS);
     // 问到了问题却没给假设：按「拿不到答案就用假设继续」补一条兜底
     if !questions.is_empty() && assumptions.is_empty() {
         assumptions.push("未获用户回答，按常规默认继续；若有影响，在最终答复里说明。".to_string());
     }
-    if questions.len() > MAX_CLARIFY_QUESTIONS {
-        questions.truncate(MAX_CLARIFY_QUESTIONS);
-    }
     emit(json!({ "type": t::CLARIFY, "questions": questions, "assumptions": assumptions }));
     Ok((questions, assumptions))
 }
 
+/// 计划项是否被标记跳过；跳过的项不再参与推进，但仍留在列表里供界面展示。
 fn is_skipped(t: &Value) -> bool {
     t.get("skipped").and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
+/// 读计划项的 `state` 字段；字段缺失或不是字符串时返回空串。
 fn state_of(t: &Value) -> &str {
     t.get("state").and_then(|v| v.as_str()).unwrap_or("")
 }
 
-/// 当前可推进项：优先 in_progress，其次 pending；已跳过的项不再参与
+/// 当前可推进项的下标：优先 in_progress，其次 pending；已跳过的项不再参与。
+///
+/// 返回 `None` 意味着「没有活可干」：可能计划为空，也可能全部完成或被阻塞，
+/// 调用方根据这两种情况决定是让模型建计划还是直接收尾。
 fn next_item(plan: &[Value]) -> Option<usize> {
     plan.iter()
         .position(|t| state_of(t) == "in_progress" && !is_skipped(t))
         .or_else(|| plan.iter().position(|t| state_of(t) == "pending" && !is_skipped(t)))
 }
 
+/// 收集所有 blocked 状态的计划项标题，用于在状态与收尾提示里说明卡在哪。
 fn blocked_titles(plan: &[Value]) -> Vec<String> {
     plan.iter()
         .filter(|t| t.get("state").and_then(|v| v.as_str()) == Some("blocked"))
@@ -475,7 +480,23 @@ fn blocked_titles(plan: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// 统一任务循环：工具集与是否需要 todo 由开工前的模型规划决定。
+/// 统一任务循环：工具集与是否需要 todo 由开工前的模型规划（`tool_plan`）决定。
+///
+/// 参数：
+/// - `cfg`：全局配置（提示词、工作区、终端超时、搜索上限）；
+/// - `chat`：本次对话所用模型配置，可能与 `cfg` 不同（如图片消息会换成视觉模型）；
+/// - `session_id`：审计日志与画布/终端事件的会话归属；
+/// - `original_task`：用户原话，逐字写进状态文档，不参与改写；
+/// - `history`：界面传来的完整消息历史，最后一条为本轮任务时会自动去重；
+/// - `plan` / `progress`：续跑时由调用方恢复的计划与进度（新任务传空）；
+/// - `tool_plan`：开工前模型选定的工具集；`web_search`：是否保留旧版检索兜底；
+/// - `cancel`：取消令牌，主循环、审批等待与流式输出处都会检查；
+/// - `emit`：事件发射器，阶段/步骤/增量/用量/完成事件都从这里出去；
+/// - `approve`：`Some` 时高风险工具转人工审批，`None` 时直接执行（后台/测试）。
+///
+/// 返回：正常结束为 `Ok(())`；用户取消返回 `PErr::Cancelled`（同时落一条 interrupt
+/// 审计日志）；模型请求失败原样上抛。
+/// 副作用：追加 JSONL 审计日志、执行终端命令/写文件、可能长时间阻塞等用户审批。
 pub async fn run_task(
     cfg: &Config,
     chat: &Config,
@@ -490,6 +511,11 @@ pub async fn run_task(
     emit: Emit<'_>,
     approve: Option<&Approver>,
 ) -> Result<(), PErr> {
+    // 一次任务内跨轮共享的可变状态：
+    // - plan / progress / evidence 会被 todo 工具就地改写；
+    // - observation 只保留最近一轮的工具结果，控制上下文体积；
+    // - steps / idle_rounds / last_plan_sig 用于空转检测；
+    // - approved_writes 记住已批准过的写操作，避免反复弹审批。
     let todo_mode = tool_plan.todo;
     let mut evidence: Vec<String> = Vec::new();
     let mut sources: Vec<Value> = Vec::new();
@@ -504,6 +530,8 @@ pub async fn run_task(
         "本任务日志：{}（已注入环境变量 SILO_LOG_DIR / SILO_SESSION_ID，可用 terminal 直接读取或 findstr 检索）",
         log_file.to_string_lossy()
     );
+    // system = 用户配置的基础提示 + 工作区约定 + 阶段纪律（含/直连二选一）+ 日志路径提示；
+    // 日志路径写进提示里，模型就能用 terminal 自己检索历史日志。
     let system = format!(
         "{}\n{}\n{}\n{}",
         cfg.system_prompt,
@@ -584,6 +612,10 @@ pub async fn run_task(
         );
     }
 
+    // 主循环的输出与计数状态：
+    // - answered/answer_text/answer_reasoning 保存「模型自己收尾」的答案；
+    // - steps 是模型调用轮数，用于审计日志；
+    // - observation 作为下一轮的「上一轮工具结果」注入。
     let mut answered = false;
     let mut answer_text = String::new();
     let mut answer_reasoning = String::new();
@@ -608,11 +640,28 @@ pub async fn run_task(
         if cancel.is_cancelled() {
             interrupted!();
         }
+        // 宽松硬上限：达到后不再请求模型，发一条步骤说明并跳出循环进入交付
+        if steps >= MAX_ROUNDS {
+            let mut notice = make_step(
+                emit,
+                &seq,
+                "notice",
+                Map::from_iter([(
+                    "text".to_string(),
+                    json!(format!("已达 {} 轮上限，停止执行并整理结论。", MAX_ROUNDS)),
+                )]),
+            );
+            update_step(emit, &mut notice, json!({ "state": "done" }));
+            append_log(session_id, &json!({ "kind": "round_limit", "steps": steps }));
+            break;
+        }
         steps += 1;
 
+        // 计划模式先选当前项；直连模式没有计划项，所需上下文全部走 extra。
         let current_idx = if todo_mode { next_item(&plan) } else { None };
 
         if let Some(i) = current_idx {
+            // pending -> in_progress：先落状态再干活，界面与状态文档才能看到「正在做哪项」。
             if plan[i].get("state").and_then(|v| v.as_str()) == Some("pending") {
                 plan[i]["state"] = json!("in_progress");
                 push_plan(&plan, &progress, emit);
@@ -625,6 +674,7 @@ pub async fn run_task(
                 .and_then(|v| v.as_str())
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false);
+            // 「当前状态」只在为空时自动补一条，避免每轮覆盖模型自己写的状态。
             if !has_status {
                 let status = match current_idx {
                     Some(i) => format!(
@@ -646,6 +696,8 @@ pub async fn run_task(
             }
         }
 
+        // current_line 是本轮的「任务指令」：计划模式指向当前项及完成标准；
+        // 没有可推进项时明确要求收尾（或总结阻塞原因），防止模型凭空又开一项。
         let current_line = if !todo_mode {
             "直接完成用户请求：需要时调用可用工具，完成后给出最终答复。".to_string()
         } else {
@@ -675,6 +727,8 @@ pub async fn run_task(
                 }
             }
         };
+        // 画布状态告诉模型工作区里有什么；drain_events 会清空队列，
+        // 因此同一条用户操作事件只会被注入一次。
         let canvas_status = crate::hub::canvases()
             .workspace_status(session_id)
             .map(|s| format!("【工作区状态】\n{}", s))
@@ -698,6 +752,7 @@ pub async fn run_task(
         .collect::<Vec<_>>()
         .join("\n\n");
 
+        // 计划模式走完整状态文档；直连模式只带 system + 历史 + extra，避免引入空计划噪声。
         let messages = if todo_mode {
             build_messages(
                 &system,
@@ -799,6 +854,7 @@ pub async fn run_task(
             }
         }
 
+        // 没有任何工具调用 = 模型认为可以直接答复：结束主循环，进入交付阶段。
         if r.tool_calls.is_empty() {
             answer_reasoning = r.reasoning.clone();
             answer_text = if !r.content.is_empty() {
@@ -810,6 +866,8 @@ pub async fn run_task(
             break;
         }
 
+        // 工具按模型给出的顺序串行执行，而不是并发：审批弹窗、终端会话与画布操作都有先后依赖，
+        // 并发既会打乱审批顺序，也让「上一条命令的输出」无法作为下一条的输入。
         let mut results: Vec<(super::engine::ToolCall, Outcome)> = Vec::new();
         let mut rounds_for_call = 0usize;
         for call in r.tool_calls {
@@ -830,6 +888,7 @@ pub async fn run_task(
                 ]),
             );
 
+            // 三道门：未知工具直接失败 -> 需要审批的先问人 -> 其余直接执行。
             let known = specs.iter().any(|(n, _)| *n == call.name.as_str());
             let risk = risk_of_tool(&call.name, &call.args);
             let key = approval_key(&call.name, &call.args);
@@ -839,6 +898,7 @@ pub async fn run_task(
             if !known {
                 outcome = Some(Outcome::err("未知工具", format!("错误：未知工具 {}", call.name)));
             } else if policy::requires_approval(risk) && !already_ok {
+                // 注意：没有审批器（后台/测试传入 None）时不拦截，会直接落到下面的执行分支。
                 if let Some(approver) = approve {
                     emit(json!({
                         "type": t::APPROVAL_REQUEST,
@@ -873,6 +933,7 @@ pub async fn run_task(
                 }
             }
 
+            // outcome 已被前面的分支（未知工具 / 审批拒绝）赋值时就不再执行。
             let out = match outcome {
                 Some(o) => o,
                 None => match exec_tool(
@@ -889,8 +950,6 @@ pub async fn run_task(
                         timeout: cfg.terminal_timeout,
                         web_search,
                         cancel,
-                        emit,
-                        step_id: step.get("id").and_then(|v| v.as_str()).unwrap_or(""),
                     },
                 )
                 .await
@@ -923,6 +982,8 @@ pub async fn run_task(
                     "content": out.content.chars().take(4000).collect::<String>(),
                 }),
             );
+            // 证据是给下一轮和收尾用的「可核查摘要」：工具没自带证据时，
+            // 终端结果至少留一行摘要（命令 + 退出码），否则收尾阶段无从引用。
             if let Some(ev) = &out.evidence {
                 evidence.push(ev.chars().take(500).collect());
             } else if call.name == "terminal" {
@@ -931,7 +992,8 @@ pub async fn run_task(
             results.push((call, out));
         }
 
-        // 只带最近一轮、截断后的工具结果，供下一步决策；历史细节仍靠状态文档与日志
+        // 只带最近一轮、截断后的工具结果，供下一步决策；历史细节仍靠状态文档与日志。
+        // 预算先扣掉标题与分隔符再取正文，保证 chunks 拼起来的实际长度不超过 6000。
         if results.is_empty() {
             observation.clear();
         } else {
@@ -939,9 +1001,16 @@ pub async fn run_task(
             let mut chunks = Vec::new();
             for (call, out) in &results {
                 let text = if out.content.is_empty() { out.summary.clone() } else { out.content.clone() };
-                let room = budget.clamp(0, 2500) as usize;
-                let part = format!("{}\n{}", tool_title_of(call), text.chars().take(room).collect::<String>());
-                budget -= part.chars().count() as i64;
+                let header = format!("{}\n", tool_title_of(call));
+                let sep = if chunks.is_empty() { 0 } else { 2 };
+                // 先扣标题与分隔符，剩余额度才分给正文；没有剩余就停止追加
+                let avail = budget - sep - header.chars().count() as i64;
+                if avail <= 0 {
+                    break;
+                }
+                let room = avail.min(2500) as usize;
+                let part = format!("{}{}", header, text.chars().take(room).collect::<String>());
+                budget -= part.chars().count() as i64 + sep;
                 chunks.push(part);
                 if budget <= 0 {
                     break;
@@ -975,7 +1044,8 @@ pub async fn run_task(
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 
-    // deliver：把最后一轮状态落成结论，答案在此阶段流出
+    // deliver：把最后一轮状态落成结论，答案在此阶段流出。
+    // 已作答（answered == true）时只做清洗与流式回放；否则才发一次收尾请求。
     emit(json!({ "type": t::PHASE, "phase": "deliver" }));
     emit(json!({ "type": t::STATUS, "text": if answered { "" } else { "整理结论…" } }));
 
@@ -983,6 +1053,7 @@ pub async fn run_task(
     // 模型在最后一轮就「看不到任何终端输出」，只能回答没有拿到结果。
     let carried = carried_evidence(&observation, &evidence);
 
+    // 主循环因为无工具/空转而退出、且没拿到答复时，才补一次收尾请求。
     if !answered {
         let mut deliver_extra = if !todo_mode {
             "请求已处理完毕。请给出最终答复：结论与依据；没有实际执行的部分要明确说明。".to_string()
@@ -1071,6 +1142,7 @@ pub async fn run_task(
 
     emit(json!({ "type": t::PHASE, "phase": "answer" }));
     emit(json!({ "type": t::STATUS, "text": "" }));
+    // 分段下发，让界面有打字机效果；长答案稍微放慢，避免一次性刷满。
     let total = answer_text.chars().count();
     for chunk in crate::util::chunks_of(&answer_text, 160) {
         if cancel.is_cancelled() {
@@ -1082,6 +1154,7 @@ pub async fn run_task(
         }
     }
 
+    // 收尾：一条 run 汇总日志（耗时 / 轮数 / 用量 / 各项终态）+ 用量与 done 事件。
     append_log(
         session_id,
         &json!({
@@ -1105,6 +1178,8 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    /// 把「一段正文 + 若干工具调用」拼成最小 SSE 响应体，末尾带 usage 与 [DONE]。
+    /// 只覆盖 `run_round` 真正读取的字段，方便在测试里逐帧编排模型行为。
     fn sse(content: &str, calls: &[(&str, &str, Value)]) -> String {
         let mut out = String::new();
         if !content.is_empty() {
@@ -1140,7 +1215,8 @@ mod tests {
         out
     }
 
-    /// 本地假端点：按顺序返回脚本帧，最后一帧重复
+    /// 本地假端点：按顺序返回脚本帧，最后一帧重复。
+    /// 每个连接只读一次请求、回一个完整响应，够验证任务循环而无需真实模型。
     async fn spawn_server(script: Vec<String>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1167,7 +1243,8 @@ mod tests {
         format!("http://127.0.0.1:{}", port)
     }
 
-    /// 首个请求返回 JSON（澄清），后续按 SSE 脚本返回
+    /// 首个请求返回 JSON（澄清），后续按 SSE 脚本返回。
+    /// 澄清走非流式 `request_json`，与主循环的流式请求格式不同，因此需要两种响应体。
     async fn spawn_json_then_sse(first_json: String, script: Vec<String>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1196,6 +1273,8 @@ mod tests {
         format!("http://127.0.0.1:{}", port)
     }
 
+    /// 回归防护：`next_item` 必须跳过 blocked 与 skipped 项，只返回可推进项的下标；
+    /// 否则主循环会把时间浪费在已阻塞或用户主动跳过的任务上。
     #[test]
     fn next_item_skips_blocked_and_skipped() {
         let plan = vec![
@@ -1206,6 +1285,8 @@ mod tests {
         assert_eq!(next_item(&plan), Some(2));
     }
 
+    /// 验证收尾上下文的预算策略：observation 永远保留；证据超预算时丢最早的、留最新的；
+    /// 总量不得失控（否则会把最终答复请求的上下文撑爆）。
     #[test]
     fn deliver_context_keeps_observation_and_evidence() {
         let ev = vec![
@@ -1226,6 +1307,8 @@ mod tests {
         assert!(s.contains("cmd 799 →"), "最近的证据行应保留");
     }
 
+    /// 验证澄清确实发生在建计划之前：假设清单要写进 progress 供状态文档引用，
+    /// 且澄清失败/成功都不应阻断后续的规划与执行。
     #[tokio::test]
     async fn clarify_runs_before_plan_and_keeps_assumptions() {
         let work = std::env::temp_dir().join(format!("silo-clarify-{}", crate::util::hex_id(4)));
@@ -1323,6 +1406,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// 端到端回归：建计划 -> 终端命令走人工审批 -> 执行 -> 流式交付。
+    /// 同时验证计划事件回传、答案拼接、done 收尾与审计日志落盘——任一环节断掉都会在这里暴露。
     #[tokio::test]
     async fn heavy_task_plans_executes_approved_command_and_delivers() {
         let work = std::env::temp_dir().join(format!("silo-work-{}", crate::util::hex_id(4)));
@@ -1455,6 +1540,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&work);
     }
 
+    /// 直连模式下同一轮里的多个 canvas 调用应逐个成功执行（低风险工具不经过审批流程），
+    /// 防止工具分发或步骤状态机被改坏后变成「只跑第一个」。
     #[tokio::test]
     async fn canvas_tool_opens_and_operates() {
         let work = std::env::temp_dir().join(format!("silo-cv-work-{}", crate::util::hex_id(4)));

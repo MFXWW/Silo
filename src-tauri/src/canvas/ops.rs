@@ -1,7 +1,9 @@
-//! Canvas 后端句柄实现：工作区文件与网页的只读数据操作。
+//! Canvas 的公共只读操作层：路径解析、目录/文本/图片读取、文件检索、网页搜索与抓取。
 //!
-//! 这些操作由 Rust 直接执行并把摘要返回给模型，前端只负责展示；
-//! 视图类操作（滚动、聚焦、选中）走前端 RPC，见 `manager`。
+//! `commands.rs`（工作区预览 `app_preview`）与 `canvas` 模块（`CanvasManager` 的工具实现）
+//! 都调用这里的函数，保证「路径越界判定、文件类型分类、各操作返回的 JSON 结构」只有一份实现，
+//! 两边不会各写一套。这些操作由 Rust 直接执行并把摘要返回给模型，前端只负责展示；
+//! 视图类操作（滚动、聚焦、选中）由 `CanvasManager` 转给前端 RPC。
 
 use std::path::{Path, PathBuf};
 
@@ -9,11 +11,23 @@ use serde_json::{json, Value};
 
 use crate::cancel::Cancel;
 
+/// 文本读取上限 512KB，超出部分截断并标记 `truncated`
 const MAX_TEXT: usize = 512 * 1024;
+/// 图片内联上限 8MB，超过直接拒绝（base64 膨胀后容易拖垮前端）
 const MAX_IMAGE: u64 = 8 * 1024 * 1024;
+/// 单次目录列举上限 300 项
 const MAX_LIST: usize = 300;
 
-/// 工作区根目录（canonicalize 后用于越界判断）
+/// 文本上限对外别名，供 `commands::app_preview` 复用同一阈值
+pub const TEXT_LIMIT: usize = MAX_TEXT;
+/// 图片上限对外别名
+pub const IMAGE_LIMIT: u64 = MAX_IMAGE;
+/// 目录项上限对外别名
+pub const LIST_LIMIT: usize = MAX_LIST;
+
+/// 解析工作区根目录并 canonicalize，作为后续越界判断的基准。
+///
+/// `workspace` 为空白时退回进程当前目录；目录不存在 / 不可访问时返回「工作区目录不可用」。
 pub fn root_of(workspace: &str) -> Result<PathBuf, String> {
     let base = if workspace.trim().is_empty() {
         std::env::current_dir().map_err(|e| e.to_string())?
@@ -23,8 +37,18 @@ pub fn root_of(workspace: &str) -> Result<PathBuf, String> {
     base.canonicalize().map_err(|_| "工作区目录不可用".to_string())
 }
 
-/// 把相对路径解析到工作区内；越界或不存在返回错误
+/// 把相对路径解析到工作区内并 canonicalize；越界或不存在返回错误。
+///
+/// 越界文案固定为「只允许访问工作区内的路径」，需要自定义时用 `resolve_with`。
 pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    resolve_with(root, rel, "只允许访问工作区内的路径")
+}
+
+/// 同 `resolve`，但越界错误文案由调用方指定（如预览用「只允许预览工作区内的路径」）。
+///
+/// `rel` 为空表示根目录本身；绝对路径原样使用。先 canonicalize 解开 `..` 与符号链接，
+/// 再 `starts_with(root)` 判断是否仍在工作区内，因此 `..` 逃逸与链接指向外部都会被拒绝。
+pub fn resolve_with(root: &Path, rel: &str, outside_msg: &str) -> Result<PathBuf, String> {
     let rel = rel.trim();
     let target = if rel.is_empty() {
         root.to_path_buf()
@@ -38,11 +62,14 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     };
     let canonical = target.canonicalize().map_err(|_| "路径不存在".to_string())?;
     if !canonical.starts_with(root) {
-        return Err("只允许访问工作区内的路径".into());
+        return Err(outside_msg.into());
     }
     Ok(canonical)
 }
 
+/// 生成相对工作区根的展示路径；路径就是根时返回 "."。
+///
+/// 无法 strip 前缀（理论上不会发生）时退回完整路径，保证返回值非空。
 fn show_path(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().to_string();
     if rel.is_empty() {
@@ -52,6 +79,9 @@ fn show_path(root: &Path, path: &Path) -> String {
     }
 }
 
+/// 按扩展名把文件归类为画布/预览使用的内容类型：markdown / html / diff / image / text。
+///
+/// 扩展名比较不区分大小写；未知扩展名与无扩展名文件都归为 text。
 pub fn kind_of(path: &Path) -> &'static str {
     let ext = path
         .extension()
@@ -67,7 +97,8 @@ pub fn kind_of(path: &Path) -> &'static str {
     }
 }
 
-fn mime_of(ext: &str) -> &'static str {
+/// 图片扩展名 → MIME 类型；jpg/jpeg 及未知扩展名都按 image/jpeg 处理。
+pub fn mime_of(ext: &str) -> &'static str {
     match ext {
         "png" => "image/png",
         "gif" => "image/gif",
@@ -77,13 +108,15 @@ fn mime_of(ext: &str) -> &'static str {
     }
 }
 
-pub fn list(root: &Path, rel: &str) -> Result<Value, String> {
-    let dir = resolve(root, rel)?;
-    if !dir.is_dir() {
-        return Err("不是目录".into());
-    }
+/// 列出目录（过滤依赖/构建目录，目录在前，按名称不区分大小写排序，最多 `max` 条）。
+///
+/// 每项为 `{ name, dir, path, size }`：`path` 相对工作区根，`size` 仅对普通文件有意义，
+/// 目录与符号链接写 0；目录读不了时返回空列表而不是报错。
+pub fn entries(root: &Path, dir: &Path, max: usize) -> Vec<Value> {
     let mut entries: Vec<Value> = Vec::new();
-    let rd = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return entries;
+    };
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if matches!(name.as_str(), ".git" | "node_modules" | "target" | ".cargo") {
@@ -107,15 +140,32 @@ pub fn list(root: &Path, rel: &str) -> Result<Value, String> {
             an.to_lowercase().cmp(&bn.to_lowercase())
         })
     });
-    entries.truncate(MAX_LIST);
+    entries.truncate(max);
+    entries
+}
+
+/// 目录列举：校验目标是目录后返回 `{ kind:"dir", path, entries }`；不是目录则报错。
+///
+/// `rel` 走 `resolve`，越界同样会被拒绝。
+pub fn list(root: &Path, rel: &str) -> Result<Value, String> {
+    let dir = resolve(root, rel)?;
+    if !dir.is_dir() {
+        return Err("不是目录".into());
+    }
     Ok(json!({
         "kind": "dir",
         "path": show_path(root, &dir),
-        "entries": entries,
+        "entries": entries(root, &dir, MAX_LIST),
     }))
 }
 
-/// 读取文本 / 图片 / diff，供 files 画布显示与模型摘要
+/// 读取文本 / 图片 / diff，供 files 画布显示与模型摘要。
+///
+/// 返回结构按目标类型区分：
+/// - 目标其实是目录：转调 `list`，返回目录列举结果；
+/// - `image`：`{ kind, path, name, size, dataUrl }`，超过 8MB 直接拒绝；
+/// - 其他：`{ kind, path, name, size, truncated, content }`，前 8KB 出现 NUL 视为二进制拒绝，
+///   正文最多取 512KB，非法 UTF-8 只保留第一个坏字节之前的内容。
 pub fn read(root: &Path, rel: &str) -> Result<Value, String> {
     use base64::Engine;
 
@@ -171,6 +221,9 @@ pub fn read(root: &Path, rel: &str) -> Result<Value, String> {
     }))
 }
 
+/// 极简 glob 匹配：`*` 匹配任意长度（含空）字符序列，`?` 匹配单个字符，其余按字面比较。
+///
+/// 只用于文件名匹配，区分大小写，不支持 `**`、字符集与转义。
 fn glob_match(pattern: &str, name: &str) -> bool {
     // 只支持 * 与 ?，够用且避免引入依赖
     let p: Vec<char> = pattern.chars().collect();
@@ -198,7 +251,12 @@ fn glob_match(pattern: &str, name: &str) -> bool {
     pi == p.len()
 }
 
-/// 文件名 / 内容检索，返回命中列表
+/// 文件名 / 内容检索，返回命中列表。
+///
+/// 递归遍历工作区，跳过 `.git`、`node_modules`、`target`、`.cargo`、`dist`；最多扫描 4000 个
+/// 文件（超出置 `truncated`）；`limit` 夹到 1..=200。文件名命中优先生效（此时 `line` 为 0，
+/// 不再读内容）；否则读取不超过 512KB 且不含 NUL 的文件，取第一条包含关键词的行。
+/// 返回 `{ hits: [{ path, line, name, snippet }], truncated }`，关键词为空时直接返回空命中。
 pub fn search(root: &Path, query: &str, glob: &str, limit: usize) -> Value {
     let q = query.trim().to_lowercase();
     let limit = limit.clamp(1, 200);
@@ -263,6 +321,10 @@ pub fn search(root: &Path, query: &str, glob: &str, limit: usize) -> Value {
 
 /* ---------------- 网页 ---------------- */
 
+/// 把搜索结果拼成给模型看的摘要文本。
+///
+/// 每条格式为 `[id] 标题\nURL\n摘要`，有 `text` 时追加「正文摘录：」并截前 1800 字符；
+/// 累计长度超过 `max_chars` 就停止追加，保证 prompt 不会被搜索结果撑爆。
 fn digest_sources(sources: &[Value], max_chars: usize) -> String {
     let mut out = String::new();
     for s in sources {
@@ -284,6 +346,11 @@ fn digest_sources(sources: &[Value], max_chars: usize) -> String {
     out
 }
 
+/// 网页搜索：调 `search::search_web` 取结果，返回
+/// `{ query, results: [{ id, title, url, host, snippet }], digest }`。
+///
+/// `digest` 是给模型阅读的纯文本摘要（最多 12_000 字符）；一条结果都没有时返回
+/// 「没有搜到结果」。取消信号由 `cancel` 透传。
 pub async fn web_search(
     query: &str,
     results: u32,
@@ -315,6 +382,10 @@ pub async fn web_search(
     }))
 }
 
+/// 抓取单个网页正文，返回 `{ title, url, text, truncated }`。
+///
+/// 只接受 http/https 地址；正文最多 `max_chars`（夹到 500..=12_000）；标题为空时用域名兜底；
+/// `truncated` 表示正文被截短。抓取失败统一包成「读取失败：…」。
 pub async fn web_read(url: &str, max_chars: usize, cancel: &Cancel) -> Result<Value, String> {
     let url = url.trim();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -336,6 +407,7 @@ pub async fn web_read(url: &str, max_chars: usize, cancel: &Cancel) -> Result<Va
 mod tests {
     use super::*;
 
+    /// 回归：glob 只支持 `*` / `?`，基本语义（含 `*foo*` 中缀匹配）不能退化
     #[test]
     fn glob_matches_simple_patterns() {
         assert!(glob_match("*.rs", "main.rs"));
@@ -344,6 +416,7 @@ mod tests {
         assert!(glob_match("*foo*", "xxfooyy"));
     }
 
+    /// 回归：`..` 越界必须被拒绝，工作区内文件仍能正常读取
     #[test]
     fn resolve_rejects_outside_workspace() {
         let dir = std::env::temp_dir().join(format!("silo-canvas-{}", crate::util::hex_id(4)));
