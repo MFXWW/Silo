@@ -224,15 +224,15 @@
       baseUrl: DEFAULT_BASE_URL,
       model: MODEL_FALLBACK,
       keyUrl: 'https://platform.deepseek.com/api_keys',
-      keyHint: '在 DeepSeek 控制台创建 API Key 后粘贴到这里。',
-      cost: '费用说明：Silo 本身不收费，DeepSeek 按 token 计费，价格以服务商页面为准。',
+      keyHint: '在 DeepSeek 控制台创建 API Key 后粘贴。',
+      cost: 'Silo 不收费，DeepSeek 按 token 计费。',
     },
     custom: {
       baseUrl: '',
       model: MODEL_FALLBACK,
       keyUrl: '',
-      keyHint: '请到对应服务商的 API 控制台获取密钥。',
-      cost: '费用说明：Silo 本身不收费，模型服务按 token 由服务商计费。',
+      keyHint: '在服务商控制台获取密钥。',
+      cost: 'Silo 不收费，模型按 token 由服务商计费。',
     },
   };
 
@@ -280,7 +280,7 @@
   function openWorkspaceSheet() {
     syncWorkspaceUI();
     $('#workspaceInput').value = state.config?.workspaceDir || '';
-    $('#workspaceHint').textContent = '输入路径后点「应用」才会切换。';
+    $('#workspaceHint').textContent = '仅对之后新建的任务生效。';
     closeAttachMenu({ restoreFocus: false });
     $('#workspaceLayer').hidden = false;
     $('#workspaceInput').focus();
@@ -313,7 +313,7 @@
         if (!ta.value.trim()) ta.value = '整理当前工作文件夹，先列出整理方案，不移动文件';
         autosize();
         updateSendState();
-        toast('已填入示例任务，确认后点击发送', 'ok');
+        toast('已填入示例，点击发送', 'ok');
       }
       focusInput();
       return true;
@@ -335,15 +335,15 @@
 
   function connectHint(code) {
     const hints = {
-      auth: '请检查 API Key 是否复制完整、是否与所选服务商匹配，也可以到服务商控制台重新生成。',
-      quota: '账户余额不足，请到服务商控制台充值后重试。',
-      rate: '请求过于频繁，请稍等片刻再试。',
-      network: '请检查网络连接或接口地址是否正确，必要时检查代理设置。',
-      timeout: '连接超时，请检查网络或稍后重试。',
-      model: '请检查模型名称与接口地址是否受该服务支持。',
-      server: '模型服务暂时异常，请稍后重试。',
+      auth: '请检查 API Key 是否完整并与服务商匹配。',
+      quota: '账户余额不足。',
+      rate: '请求过于频繁，请稍后再试。',
+      network: '请检查网络与接口地址。',
+      timeout: '连接超时。',
+      model: '模型名称或接口地址不受支持。',
+      server: '模型服务暂时异常。',
     };
-    return hints[code] || '请检查 API Key、接口地址与网络后重试。';
+    return hints[code] || '请检查 API Key、接口地址与网络。';
   }
 
   function fillConnectSheet() {
@@ -355,7 +355,7 @@
     $('#connKey').value = '';
     $('#connKey').placeholder = c.hasApiKey ? '已保存，留空则不修改' : 'sk-…';
     $('#connKeyHint').textContent = c.hasApiKey
-      ? `已加密保存在本机（${c.keyHint || ''}）；留空复用已保存的 Key。`
+      ? `已保存（${c.keyHint || ''}），留空不修改。`
       : preset.keyHint;
     $('#connModel').value = c.model || preset.model;
     $('#connBase').value = custom ? c.baseUrl || '' : preset.baseUrl;
@@ -386,7 +386,7 @@
     const preset = providerPreset(pid);
     const c = state.config || {};
     $('#connKeyHint').textContent = c.hasApiKey && !$('#connKey').value.trim()
-      ? `已加密保存在本机（${c.keyHint || ''}）；留空复用已保存的 Key。`
+      ? `已保存（${c.keyHint || ''}），留空不修改。`
       : preset.keyHint;
     $('#connCost').textContent = preset.cost;
     if (pid === 'custom') {
@@ -1525,7 +1525,7 @@
       const files = Array.isArray(a.files) ? a.files : [];
       const filesHtml = files.length
         ? `<div class="approval-meta">涉及文件：${files.map(esc).join('、')}</div>`
-        : `<div class="approval-meta">涉及文件：未指定或无法可靠识别</div>`;
+        : `<div class="approval-meta">未识别到文件</div>`;
       const impact = a.impact
         ? `<div class="approval-impact${a.unknown ? ' is-unknown' : ''}">${esc(a.impact)}</div>`
         : '';
@@ -1536,7 +1536,7 @@
       const exFiles = ex && Array.isArray(ex.files) ? ex.files.filter(Boolean) : [];
       const explainHtml = ex
         ? `<div class="approval-explain">
-             <div class="approval-explain-head">模型解释 <span>仅供参考，不会替你做决定</span></div>
+             <div class="approval-explain-head">模型解释</div>
              ${ex.what ? `<div class="approval-explain-what">${esc(ex.what)}</div>` : ''}
              ${ex.intent ? `<div class="approval-meta">意图：${esc(ex.intent)}</div>` : ''}
              ${exFiles.length ? `<div class="approval-meta">涉及文件：${exFiles.map(esc).join('、')}</div>` : ''}
@@ -2590,13 +2590,13 @@
   function toggleAllowAll(force) {
     const next = force === undefined ? !state.allowAll : !!force;
     if (next && !state.allowAll) {
-      const ok = window.confirm('开启自动批准操作后，所有写入/控制操作将自动批准，不再逐次询问。确定开启？');
+      const ok = window.confirm('开启后写入 / 控制操作将自动批准，不再逐次询问。');
       if (!ok) return;
     }
     state.allowAll = next;
     persistUi();
     syncAllowAllBadge();
-    toast(next ? '自动批准操作已开启：自动批准写入/控制操作' : '自动批准操作已关闭：恢复逐次审批');
+    toast(next ? '已开启自动批准操作' : '已关闭自动批准操作');
     if (next) approvePendingApprovals();
   }
 
@@ -2838,7 +2838,7 @@
       const overwriteRe = />>?|\b(copy|cp|move|mv|ren|rename|copy-item|move-item|set-content|out-file|add-content|tee-object|robocopy|xcopy)\b/i;
       const del = deleteRe.test(detail);
       const over = overwriteRe.test(detail);
-      const impact = del && over ? '可能覆盖或删除文件' : del ? '可能删除文件' : over ? '可能覆盖或修改文件' : '无法预判影响：可能读写工作文件夹内的文件';
+      const impact = del && over ? '可能覆盖或删除文件' : del ? '可能删除文件' : over ? '可能覆盖或修改文件' : '影响无法预判';
       const files = extractPathTokens(detail);
       return { what, files, impact, unknown: !del && !over, detail, risk };
     }
@@ -2852,7 +2852,7 @@
         return {
           what: `注册自定义画布类型「${def.typeId || '…'}」`,
           files,
-          impact: '会新增或替换画布类型定义，不直接改动工作区文件',
+          impact: '会新增或替换画布类型',
           unknown: false,
           detail,
           risk,
@@ -2862,20 +2862,20 @@
         return {
           what: `移除自定义画布类型「${args.typeId || ''}」`,
           files: [],
-          impact: '会移除已注册的画布类型，不直接改动工作区文件',
+          impact: '会移除画布类型',
           unknown: false,
           detail,
           risk,
         };
       }
       if (op === 'send') {
-        return { what: '向画布提交操作', files: [], impact: '可能改变当前画布或向任务提交表单内容', unknown: false, detail, risk };
+        return { what: '向画布提交操作', files: [], impact: '可能修改画布内容', unknown: false, detail, risk };
       }
     }
     return {
       what: `调用 ${name || '工具'}`,
       files: [],
-      impact: '影响无法预判，请展开命令详情确认',
+      impact: '影响未知，请展开命令详情',
       unknown: true,
       detail: JSON.stringify(args, null, 2),
       risk,
@@ -2945,7 +2945,7 @@
     const summary = taskSummaryOf(m || {}, session);
     const body = $('#changesBody');
     if (!summary) {
-      body.innerHTML = '<p class="note">这个任务没有记录写入 / 控制操作。</p>';
+      body.innerHTML = '<p class="note">没有记录到操作。</p>';
     } else {
       const okSteps = summary.steps.filter((s) => s.ok !== false && s.state !== 'error');
       const failSteps = summary.steps.filter((s) => s.ok === false || s.state === 'error');
@@ -2960,7 +2960,7 @@
           )
           .join('');
       body.innerHTML = `
-        <p class="note">成功 ${summary.ok} 项 · 失败 ${summary.fail} 项 · 未处理 ${summary.pending} 项。工作文件夹：${esc(
+        <p class="note">成功 ${summary.ok} · 失败 ${summary.fail} · 未处理 ${summary.pending} · 文件夹：${esc(
           session.workspaceDir || state.info.workspaceDir || '启动目录'
         )}</p>
         ${
@@ -2976,7 +2976,7 @@
         ${okSteps.length ? `<div class="changes-group"><h3>已执行</h3><ul>${list(okSteps, false)}</ul></div>` : ''}
         ${failSteps.length ? `<div class="changes-group"><h3>失败</h3><ul>${list(failSteps, true)}</ul></div>` : ''}
         ${pendingTodos.length ? `<div class="changes-group"><h3>未处理项</h3><ul>${pendingTodos.map((t) => `<li>${esc(t.title)}</li>`).join('')}</ul></div>` : ''}
-        <p class="note">Silo 不保留文件快照；以上为本次任务实际执行的操作与结果。</p>`;
+        <p class="note"></p>`;
     }
     closeAttachMenu({ restoreFocus: false });
     $('#changesLayer').hidden = false;
@@ -4376,12 +4376,12 @@
       if (kind === 'organize') {
         state.exampleAfterWorkspace = 'organize';
         openWorkspaceSheet();
-        $('#workspaceHint').textContent = '把要整理的文件夹路径填到上面并点「应用」，回到输入框后由你点发送。';
+        $('#workspaceHint').textContent = '选好文件夹后点「应用」，回到输入框再发送。';
         return;
       }
       if (kind === 'summary') {
         if (!ta.value.trim()) ta.value = '请总结我附加文档的要点与待办。';
-        toast('请点击「附件」添加要总结的文档');
+        toast('点击「附件」添加文档');
       } else if (kind === 'research') {
         if (!state.webSearch) toggleWeb(true);
         if (!ta.value.trim()) ta.value = '联网查找最近一周与 AI Agent 相关的重要进展，列出要点和来源。';

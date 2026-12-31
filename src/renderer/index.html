@@ -87,20 +87,10 @@
     <div class="thread-wrap">
       <section id="hero" class="hero">
         <h1 id="greeting">你好，我是 Silo。</h1>
-        <p class="hero-sub">我可以帮你处理文件、总结文档、查找资料</p>
         <div class="hero-examples" role="group" aria-label="示例任务">
-          <button class="example-btn" type="button" data-example="organize">
-            <span class="example-title">整理文件夹</span>
-            <small>先列方案，不移动文件</small>
-          </button>
-          <button class="example-btn" type="button" data-example="summary">
-            <span class="example-title">总结文档</span>
-            <small>提炼要点与待办</small>
-          </button>
-          <button class="example-btn" type="button" data-example="research">
-            <span class="example-title">查找资料</span>
-            <small>联网搜索并列出来源</small>
-          </button>
+          <button class="example-btn" type="button" data-example="organize">整理文件夹</button>
+          <button class="example-btn" type="button" data-example="summary">总结文档</button>
+          <button class="example-btn" type="button" data-example="research">查找资料</button>
         </div>
       </section>
       <section id="thread" class="thread" aria-live="polite" aria-label="对话"></section>
@@ -110,7 +100,7 @@
 
     <div class="composer-dock">
       <div id="connectBar" class="connect-bar" hidden>
-        <span>尚未连接 AI 服务，配置后才能开始任务</span>
+        <span>尚未连接 AI 服务</span>
         <button id="btnConnect" class="primary small" type="button">连接 AI 服务</button>
       </div>
       <form id="composer" class="composer" autocomplete="off">
@@ -187,23 +177,21 @@
       <button id="btnCloseWorkspace" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
     </div>
     <div class="sheet-body">
-      <p class="ws-desc">Silo 在这个文件夹里读取和处理文件。比如让它「整理文件夹」，整理的就是这里。</p>
       <div class="ws-current">
         <div class="ws-current-head">
-          <span class="field-label">当前使用的文件夹</span>
+          <span class="field-label">当前文件夹</span>
           <span id="workspaceMode" class="ws-tag">默认</span>
         </div>
         <div class="ws-path-row">
           <p class="ws-full-path" id="workspaceFullPath">—</p>
-          <button id="btnOpenWorkspace" class="ghost" type="button">在资源管理器中打开</button>
+          <button id="btnOpenWorkspace" class="ghost" type="button">打开</button>
         </div>
       </div>
       <label class="field wide">
-        <span class="field-label">改成其他文件夹</span>
-        <input id="workspaceInput" type="text" spellcheck="false" placeholder="粘贴或输入文件夹路径，例如 D:\文档">
+        <span class="field-label">更改路径</span>
+        <input id="workspaceInput" type="text" spellcheck="false" placeholder="粘贴文件夹路径，如 D:\文档">
       </label>
-      <p class="note" id="workspaceHint">输入路径后点「应用」才会切换。</p>
-      <p class="note">切换后只影响之后新建的任务；修改或删除文件前仍会请你确认。</p>
+      <p class="note" id="workspaceHint">仅对之后新建的任务生效。</p>
     </div>
     <div class="sheet-foot">
       <button id="btnResetWorkspace" class="ghost" type="button" title="恢复为 Silo 启动时所在的文件夹">恢复默认文件夹</button>
@@ -221,13 +209,12 @@
       <button id="btnCloseConnect" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
     </div>
     <div class="sheet-body">
-      <p class="note">任务历史和密钥只保存在本机；任务内容会按需发送给所选模型服务。</p>
       <div class="fields">
         <label class="field">
           <span class="field-label">服务商</span>
           <select id="connProvider">
-            <option value="deepseek">DeepSeek（推荐）</option>
-            <option value="custom">自定义（OpenAI 兼容）</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="custom">自定义</option>
           </select>
         </label>
         <label class="field wide">
@@ -236,7 +223,7 @@
             <input id="connKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…">
             <button id="btnGetKey" class="ghost" type="button">获取密钥</button>
           </span>
-          <span class="field-hint" id="connKeyHint">在服务商控制台创建 API Key 后粘贴到这里。</span>
+          <span class="field-hint" id="connKeyHint">在控制台创建 API Key 后粘贴。</span>
         </label>
         <details class="advanced" id="connAdvanced">
           <summary>高级选项</summary>
@@ -252,7 +239,7 @@
           </div>
         </details>
       </div>
-      <p class="note" id="connCost">费用说明：Silo 本身不收费，模型服务按 token 由服务商计费，价格以服务商页面为准。</p>
+      <p class="note" id="connCost">Silo 不收费，模型按 token 由服务商计费。</p>
       <div id="connResult" class="test-out" hidden></div>
     </div>
     <div class="sheet-foot">
@@ -494,24 +481,24 @@
               </div>
             </div>
           </div>
-          <p class="note">默认关闭。开启后所有写入 / 控制操作将自动批准，不再逐次询问。</p>
+          <p class="note">默认关闭；开启后不再逐次询问。</p>
         </details>
         <details class="advanced" id="explainDetails">
           <summary>自动解释审批命令</summary>
           <div class="fields">
             <div class="field">
-              <span class="field-label">每条待审批命令单独交给一个新模型解释意图</span>
+              <span class="field-label">解释待审批命令的意图</span>
               <div class="seg" id="segApprovalExplain" role="radiogroup" aria-label="自动解释审批命令">
                 <button type="button" role="radio" data-value="on">开启</button>
                 <button type="button" role="radio" data-value="off">关闭</button>
               </div>
             </div>
           </div>
-          <p class="note">默认开启。每条命令单独发起一次模型调用，只显示意图与影响说明供你参考；模型不会替你点击“允许本次”，是否执行仍由你决定。</p>
+          <p class="note">默认开启；仅作参考，不代替你批准。</p>
         </details>
         <details class="advanced">
           <summary>存储位置与隐私</summary>
-          <p class="note">任务历史、图片和密钥保存在本机；任务内容会按需发送给所选模型服务。工作文件夹表示执行位置，不等同于访问隔离。</p>
+          <p class="note">历史、图片和密钥保存在本机；任务内容会按需发送给所选模型服务。</p>
           <p class="note path" id="cfgDataDir">—</p>
         </details>
       </section>
