@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "tauri dev",
     "build": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-portable.ps1",
+    "build:frontend": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/build-frontend.ps1",
     "config": "cargo run --manifest-path src-tauri/Cargo.toml -- --config",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml"
   },

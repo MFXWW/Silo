@@ -51,12 +51,40 @@
           <div class="cv-tabs" data-role="tabs"></div>
           <div class="cv-files-body"><div class="cv-empty">加载中…</div></div>
           <div class="cv-files-foot" data-role="meta"></div>
-        </div>`;
+        </div>
+        <div class="cv-menu" role="menu" hidden></div>`;
 
       const pathInput = root.querySelector('[data-role=path]');
       const tabsEl = root.querySelector('[data-role=tabs]');
       const bodyEl = root.querySelector('.cv-files-body');
       const metaEl = root.querySelector('[data-role=meta]');
+      const menuEl = root.querySelector('.cv-menu');
+
+      function hideFileMenu() {
+        if (menuEl) menuEl.hidden = true;
+      }
+
+      function showFileMenu(path, dir, anchor, x, y) {
+        if (!menuEl) return;
+        menuEl.innerHTML =
+          `<button type="button" role="menuitem" data-op="open">${dir ? '打开文件夹' : '打开文件'}</button>` +
+          '<button type="button" role="menuitem" data-op="folder">打开所在文件夹</button>' +
+          '<button type="button" role="menuitem" data-op="copy">复制路径</button>';
+        menuEl.dataset.path = path;
+        menuEl.dataset.dir = dir ? '1' : '0';
+        menuEl.hidden = false;
+        const pad = 8;
+        const w = menuEl.offsetWidth || 160;
+        const h = menuEl.offsetHeight || 96;
+        const rect = anchor ? anchor.getBoundingClientRect() : null;
+        let left = rect ? rect.left : x;
+        let top = rect ? rect.bottom + 4 : y;
+        if (top + h > window.innerHeight - pad) top = Math.max(pad, rect ? rect.top - h - 4 : y - h);
+        left = Math.max(pad, Math.min(left, window.innerWidth - w - pad));
+        menuEl.style.left = `${left}px`;
+        menuEl.style.top = `${Math.max(pad, top)}px`;
+        menuEl.querySelector('button')?.focus();
+      }
 
       async function load(path) {
         const my = ++seq;
@@ -86,11 +114,14 @@
         const rows = (dir.entries || [])
           .map(
             (e) => `
-            <button class="cv-row" type="button" data-path="${esc(e.path)}" data-dir="${e.dir ? '1' : '0'}">
-              <span class="cv-icon">${e.dir ? '▸' : '·'}</span>
-              <span class="cv-name">${esc(e.name)}</span>
-              <span class="cv-size">${e.dir ? '' : fmtSize(e.size)}</span>
-            </button>`
+            <div class="cv-row-wrap">
+              <button class="cv-row" type="button" data-path="${esc(e.path)}" data-dir="${e.dir ? '1' : '0'}">
+                <span class="cv-icon">${e.dir ? '▸' : '·'}</span>
+                <span class="cv-name">${esc(e.name)}</span>
+                <span class="cv-size">${e.dir ? '' : fmtSize(e.size)}</span>
+              </button>
+              <button class="cv-more" type="button" data-more-path="${esc(e.path)}" data-more-dir="${e.dir ? '1' : '0'}" title="更多操作" aria-label="更多操作">⋯</button>
+            </div>`
           )
           .join('');
         bodyEl.innerHTML = `<div class="cv-list">${rows || '<div class="cv-empty">空目录</div>'}</div>`;
@@ -143,6 +174,18 @@
         renderTabs();
       }
 
+      async function openEntry(path, dir) {
+        if (dir) {
+          load(path);
+        } else {
+          state.tabs = [...(state.tabs || []).filter((x) => x !== path), path].slice(-8);
+          state.active = path;
+          api.setState({ tabs: state.tabs, active: state.active });
+          load(path);
+          api.userEvent('打开文件', path);
+        }
+      }
+
       root.addEventListener('click', async (e) => {
         const close = e.target.closest('[data-close]');
         if (close) {
@@ -162,18 +205,28 @@
           load(state.active);
           return;
         }
+        const more = e.target.closest('[data-more-path]');
+        if (more) {
+          e.stopPropagation();
+          showFileMenu(more.dataset.morePath, more.dataset.moreDir === '1', more);
+          return;
+        }
+        const menuBtn = e.target.closest('.cv-menu button[data-op]');
+        if (menuBtn) {
+          e.stopPropagation();
+          const path = menuEl?.dataset.path || '';
+          const dir = menuEl?.dataset.dir === '1';
+          const op = menuBtn.dataset.op;
+          hideFileMenu();
+          if (op === 'open') openEntry(path, dir);
+          else if (op === 'folder') api.openFolder(path);
+          else if (op === 'copy') api.copy(path);
+          return;
+        }
+        hideFileMenu();
         const row = e.target.closest('[data-path]');
         if (row) {
-          const path = row.dataset.path;
-          if (row.dataset.dir === '1') {
-            load(path);
-          } else {
-            state.tabs = [...(state.tabs || []).filter((x) => x !== path), path].slice(-8);
-            state.active = path;
-            api.setState({ tabs: state.tabs, active: state.active });
-            load(path);
-            api.userEvent('打开文件', path);
-          }
+          openEntry(row.dataset.path, row.dataset.dir === '1');
           return;
         }
         if (e.target.closest('[data-role=open]')) load(pathInput.value.trim());
@@ -183,6 +236,24 @@
           await api.requestOp('search', { query: q });
         }
       });
+
+      root.addEventListener('contextmenu', (e) => {
+        const wrap = e.target.closest('.cv-row-wrap');
+        if (!wrap) return;
+        const row = wrap.querySelector('.cv-row');
+        if (!row) return;
+        e.preventDefault();
+        showFileMenu(row.dataset.path, row.dataset.dir === '1', null, e.clientX, e.clientY);
+      });
+
+      const onDocClick = (e) => {
+        if (!e.target.closest('.cv-menu') && !e.target.closest('[data-more-path]')) hideFileMenu();
+      };
+      const onDocKey = (e) => {
+        if (e.key === 'Escape') hideFileMenu();
+      };
+      document.addEventListener('click', onDocClick);
+      document.addEventListener('keydown', onDocKey);
       pathInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.isComposing) {
           e.preventDefault();
@@ -230,6 +301,10 @@
           return {};
         },
         getState: () => state,
+        destroy() {
+          document.removeEventListener('click', onDocClick);
+          document.removeEventListener('keydown', onDocKey);
+        },
       };
     },
   };

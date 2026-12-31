@@ -96,6 +96,25 @@
       openExternal(url) {
         if (silo && silo.app) silo.app.openExternal ? silo.app.openExternal(url) : silo.openExternal?.(url);
       },
+      async openFolder(path) {
+        if (!silo || !silo.app || !silo.app.openPath) return { ok: false };
+        let target = String(path || '');
+        if (target && !/^[A-Za-z]:[\\/]/.test(target) && !target.startsWith('\\\\')) {
+          try {
+            const info = await silo.app.info();
+            const root = (info && info.workspaceDir) || '';
+            if (root) target = root.replace(/[\\/]+$/, '') + '\\' + target.replace(/^\.?[\\/]+/, '');
+          } catch {}
+        }
+        const res = await silo.app.openPath(target);
+        if (res && res.ok === false) toast(res.error || '打开文件夹失败');
+        return res;
+      },
+      copy(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(String(text || '')).catch(() => {});
+        }
+      },
       async terminalList() {
         if (!silo || !silo.terminal) return { sessions: [] };
         return silo.terminal.list(state.sessionId);

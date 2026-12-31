@@ -31,6 +31,9 @@
       set: function (patch) {
         return call('config_set', { patch: patch || {} }, { ok: false, error: '保存失败' });
       },
+      test: function (patch) {
+        return call('config_test', { patch: patch || {} }, { ok: false, error: '测试失败', code: 'other' });
+      },
     },
     sessions: {
       list: function () {
@@ -131,10 +134,13 @@
     },
     app: {
       info: function () {
-        return call('app_info', {}, { version: '', dataDir: '', platform: 'win32', mock: false });
+        return call('app_info', {}, { version: '', dataDir: '', platform: 'win32', mock: false, workspaceDir: '' });
       },
       openDataDir: function () {
         return call('app_open_data_dir', {}, { ok: true });
+      },
+      openPath: function (path) {
+        return call('app_open_path', { path: path || '' }, { ok: false, error: '打开文件夹失败' });
       },
       preview: function (path) {
         return call('app_preview', { path: path || '' }, { error: '预览失败' });

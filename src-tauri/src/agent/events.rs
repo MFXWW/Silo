@@ -38,6 +38,8 @@ pub mod t {
     pub const USAGE: &str = "usage";
     /// 需要用户批准的工具调用
     pub const APPROVAL_REQUEST: &str = "approval-request";
+    /// 独立模型对某条待审批命令的意图解释：`{ id, explain }`，只供参考，不代表批准
+    pub const APPROVAL_EXPLAIN: &str = "approval-explain";
     /// 计划整体替换
     pub const PLAN: &str = "plan";
     /// 状态文档浅合并

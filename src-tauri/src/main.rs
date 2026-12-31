@@ -20,6 +20,7 @@ mod canvas;
 mod cli;
 mod commands;
 mod config;
+mod frontend;
 mod hub;
 mod logger;
 mod paths;
@@ -203,6 +204,12 @@ fn main() {
     // 启动耗时日志：页面开始加载/完成时各记一笔，缓慢时能一眼看出卡在哪
     let started = std::time::Instant::now();
 
+    // 外置前端（便携版 renderer\）：指纹与当前 exe 匹配时优先读磁盘，否则用内嵌资源
+    let mut context = tauri::generate_context!();
+    let external = frontend::external_dir();
+    let embedded = context.assets;
+    context.assets = Box::new(frontend::FrontendAssets::new(embedded, external.clone()));
+
     tauri::Builder::default()
         // 单实例：重复启动时把已有窗口拉到前台，而不是再开一个
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -220,6 +227,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::config_get,
             commands::config_set,
+            commands::config_test,
             commands::sessions_list,
             commands::sessions_save,
             commands::images_upload,
@@ -233,6 +241,7 @@ fn main() {
             commands::search_test,
             commands::app_info,
             commands::app_open_data_dir,
+            commands::app_open_path,
             commands::app_preview,
             commands::open_external,
             commands::theme_set,
@@ -266,6 +275,10 @@ fn main() {
                 "[Silo] 启动，数据目录：{}",
                 paths::data_dir().to_string_lossy()
             ));
+            match &external {
+                Some(dir) => logger::log(&format!("[Silo] 前端资源：外置 {}", dir.display())),
+                None => logger::log("[Silo] 前端资源：内嵌"),
+            }
             // 把 AppHandle 交给 hub 单例：之后终端/画布的事件 emit 都走这里
             hub::set_app(app.handle().clone());
 
@@ -345,6 +358,6 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

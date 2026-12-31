@@ -17,6 +17,7 @@
 
 pub mod engine;
 pub mod events;
+pub mod explain;
 pub mod messages;
 pub mod policy;
 pub mod prompt;
