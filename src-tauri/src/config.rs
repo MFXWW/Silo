@@ -6,7 +6,7 @@
 //! - 提示词：`systemPrompt`（空则回落到 `DEFAULT_SYSTEM_PROMPT`）
 //! - 联网检索：`searchResults` / `searchPages`
 //! - 工作区与终端：`workspaceDir` / `terminalEnabled` / `terminalTimeout`
-//! - 交互：`clarifyEnabled`
+//! - 交互：`clarifyEnabled` / `approvalExplain`（审批前单独交给一个新模型解释命令意图，只解释不代批）
 //!
 //! 默认值集中在 `impl Default`；运行时唯一来源是 config.json（本模块不做环境变量覆盖）。
 //! 读取后一律经 `normalize` 做白名单过滤 + 区间夹取：旧版本遗留键、手工编辑的未知键
@@ -78,6 +78,8 @@ pub struct Config {
     pub terminal_timeout: u64,
     /// 需要计划的任务开始前是否先做一次澄清（≤3 问 + 假设清单）
     pub clarify_enabled: bool,
+    /// 每条需要审批的命令是否单独交给一个新模型调用解释意图（只显示说明，不替用户批准）
+    pub approval_explain: bool,
 }
 
 /// 全部默认值集中在这里，`normalize` 缺字段时也取这里的值。
@@ -99,6 +101,7 @@ impl Default for Config {
             terminal_enabled: true,
             terminal_timeout: 120,
             clarify_enabled: true,
+            approval_explain: true,
         }
     }
 }
@@ -237,6 +240,7 @@ pub fn normalize(raw: Option<&Map<String, Value>>) -> Config {
         terminal_enabled: bool_of(get("terminalEnabled"), true),
         terminal_timeout: clamp_u(num(get("terminalTimeout"), d.terminal_timeout as f64) as i64, 5, 600),
         clarify_enabled: bool_of(get("clarifyEnabled"), true),
+        approval_explain: bool_of(get("approvalExplain"), true),
     }
 }
 
@@ -318,6 +322,7 @@ fn persist_with(cfg: &Config, keep_stale_key: bool) {
     out.insert("terminalEnabled".into(), json!(cfg.terminal_enabled));
     out.insert("terminalTimeout".into(), json!(cfg.terminal_timeout));
     out.insert("clarifyEnabled".into(), json!(cfg.clarify_enabled));
+    out.insert("approvalExplain".into(), json!(cfg.approval_explain));
 
     let old_enc = existing.as_ref().and_then(|m| m.get("apiKeyEnc")).cloned();
     if !cfg.api_key.is_empty() {
@@ -483,6 +488,7 @@ pub fn public_config() -> Value {
         "terminalEnabled": c.terminal_enabled,
         "terminalTimeout": c.terminal_timeout,
         "clarifyEnabled": c.clarify_enabled,
+        "approvalExplain": c.approval_explain,
         "hasApiKey": !c.api_key.is_empty(),
         "keyHint": mask_key(&c.api_key),
         "configPath": paths::config_path().to_string_lossy(),
@@ -546,6 +552,9 @@ pub fn save(patch: Option<&Map<String, Value>>) -> Result<Value, String> {
     }
     if let Some(v) = p.get("clarifyEnabled") {
         next.clarify_enabled = bool_of(Some(v), true);
+    }
+    if let Some(v) = p.get("approvalExplain") {
+        next.approval_explain = bool_of(Some(v), true);
     }
 
     assert_http_url(&next.base_url, "API 地址")?;

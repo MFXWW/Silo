@@ -18,7 +18,15 @@
 <div id="app">
   <div id="titlebar" class="titlebar">
     <div class="titlebar-drag" data-tauri-drag-region></div>
+    <div class="top-nav top-left">
+      <button id="btnTasks" class="top-btn" type="button" title="任务与历史（Ctrl B）">任务<kbd>Ctrl B</kbd></button>
+      <button id="btnNewTop" class="top-btn" type="button" title="新建任务（Ctrl N）" hidden>新建任务</button>
+    </div>
     <div id="runNote" class="run-note" hidden aria-live="polite"></div>
+    <div class="top-nav top-right">
+      <button id="btnHelpTop" class="top-btn" type="button" title="帮助（Ctrl /）">帮助</button>
+      <button id="btnSettingsTop" class="top-btn" type="button" title="设置（Ctrl ,）">设置</button>
+    </div>
     <div class="win-controls" id="winControls">
       <button class="win-btn" id="winMin" type="button" title="最小化" aria-label="最小化">&#xE921;</button>
       <button class="win-btn" id="winMax" type="button" title="最大化" aria-label="最大化">&#xE922;</button>
@@ -42,10 +50,11 @@
     <nav id="sessionList" class="session-list" role="listbox" aria-label="任务"></nav>
 
     <div class="side-foot">
+      <button id="btnAllFeatures" class="side-link" type="button">全部功能 <kbd>Ctrl K</kbd></button>
       <button id="btnSettings" class="side-link" type="button">设置 <kbd>Ctrl ,</kbd></button>
       <button id="btnTheme" class="side-link" type="button">主题 <kbd>Ctrl K L</kbd></button>
       <button id="btnMaterial" class="side-link" type="button">材质 <kbd>Ctrl K G</kbd></button>
-      <button id="btnHelp" class="side-link" type="button">快捷键 <kbd>Ctrl /</kbd></button>
+      <button id="btnHelp" class="side-link" type="button">快捷键说明 <kbd>Ctrl /</kbd></button>
     </div>
   </aside>
   <div id="scrim" class="scrim" hidden></div>
@@ -78,6 +87,21 @@
     <div class="thread-wrap">
       <section id="hero" class="hero">
         <h1 id="greeting">你好，我是 Silo。</h1>
+        <p class="hero-sub">我可以帮你处理文件、总结文档、查找资料</p>
+        <div class="hero-examples" role="group" aria-label="示例任务">
+          <button class="example-btn" type="button" data-example="organize">
+            <span class="example-title">整理文件夹</span>
+            <small>先列方案，不移动文件</small>
+          </button>
+          <button class="example-btn" type="button" data-example="summary">
+            <span class="example-title">总结文档</span>
+            <small>提炼要点与待办</small>
+          </button>
+          <button class="example-btn" type="button" data-example="research">
+            <span class="example-title">查找资料</span>
+            <small>联网搜索并列出来源</small>
+          </button>
+        </div>
       </section>
       <section id="thread" class="thread" aria-live="polite" aria-label="对话"></section>
     </div>
@@ -85,16 +109,22 @@
     <button id="btnToBottom" class="to-bottom" type="button" hidden title="回到最新">↓</button>
 
     <div class="composer-dock">
+      <div id="connectBar" class="connect-bar" hidden>
+        <span>尚未连接 AI 服务，配置后才能开始任务</span>
+        <button id="btnConnect" class="primary small" type="button">连接 AI 服务</button>
+      </div>
       <form id="composer" class="composer" autocomplete="off">
         <div id="attachments" class="chips" hidden></div>
         <textarea id="input" rows="1" placeholder="描述你的任务…" spellcheck="false" aria-label="输入"></textarea>
         <div class="composer-bar">
-          <button id="btnAttach" class="chip-btn" type="button" title="添加图片、文件或联网检索（Alt+A）">附件</button>
-          <button id="btnCanvas" class="chip-btn" type="button" title="打开文件画布（Ctrl K C）">画布</button>
-          <span id="allowAllBadge" class="allow-all-badge" hidden title="Allow All：写入/控制操作自动批准">Allow All</span>
+          <button id="btnAttach" class="chip-btn" type="button" title="添加图片或文件（Alt+A）">附件</button>
+          <button id="btnWork" class="chip-btn" type="button" title="工作面板：文件、网页、进度、终端" aria-haspopup="menu">工作面板</button>
+          <button id="btnWeb" class="chip-btn" type="button" aria-pressed="false" title="联网检索开关（Ctrl Shift W）">联网</button>
+          <span id="allowAllBadge" class="allow-all-badge" hidden title="自动批准操作：写入/控制操作自动批准">自动批准操作</span>
           <div class="grow"></div>
-          <button id="btnStop" class="stop-btn" type="button" hidden>停止</button>
-          <button id="btnSend" class="send-btn" type="submit">发送</button>
+          <button id="btnWorkspace" class="workspace-pill" type="button" title="当前工作文件夹">工作文件夹</button>
+          <button id="btnStop" class="stop-btn" type="button" hidden title="停止生成（Esc）">停止</button>
+          <button id="btnSend" class="send-btn" type="submit" title="发送（Enter）">发送</button>
         </div>
       </form>
     </div>
@@ -125,6 +155,126 @@
   <button class="menu-item" type="button" role="menuitemcheckbox" data-act="web" aria-checked="false">
     <span class="menu-label">联网检索</span><kbd>Ctrl ⇧ W</kbd>
   </button>
+</div>
+
+<div id="helpMenu" class="menu" role="menu" aria-label="帮助" hidden>
+  <button class="menu-item" type="button" role="menuitem" data-help="shortcuts">
+    <span class="menu-label">快捷键说明</span><kbd>Ctrl /</kbd>
+  </button>
+</div>
+
+<div id="workMenu" class="menu" role="menu" aria-label="工作面板" hidden>
+  <button class="menu-item" type="button" role="menuitem" data-work="files">
+    <span class="menu-label">文件画布</span><kbd>Ctrl K C</kbd>
+  </button>
+  <button class="menu-item" type="button" role="menuitem" data-work="browser">
+    <span class="menu-label">网页画布</span><kbd>Ctrl K W</kbd>
+  </button>
+  <button class="menu-item" type="button" role="menuitem" data-work="progress">
+    <span class="menu-label">进度画布</span><kbd>Ctrl K P</kbd>
+  </button>
+  <button class="menu-item" type="button" role="menuitem" data-work="terminal">
+    <span class="menu-label">终端画布</span><kbd>Ctrl K T</kbd>
+  </button>
+</div>
+
+<div id="moreMenu" class="menu" role="menu" aria-label="更多操作" hidden></div>
+
+<div id="workspaceLayer" class="layer" hidden>
+  <div class="sheet narrow" role="dialog" aria-modal="true" aria-labelledby="workspaceTitle">
+    <div class="sheet-head">
+      <h2 id="workspaceTitle">工作文件夹</h2>
+      <button id="btnCloseWorkspace" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body">
+      <p class="ws-desc">Silo 在这个文件夹里读取和处理文件。比如让它「整理文件夹」，整理的就是这里。</p>
+      <div class="ws-current">
+        <div class="ws-current-head">
+          <span class="field-label">当前使用的文件夹</span>
+          <span id="workspaceMode" class="ws-tag">默认</span>
+        </div>
+        <div class="ws-path-row">
+          <p class="ws-full-path" id="workspaceFullPath">—</p>
+          <button id="btnOpenWorkspace" class="ghost" type="button">在资源管理器中打开</button>
+        </div>
+      </div>
+      <label class="field wide">
+        <span class="field-label">改成其他文件夹</span>
+        <input id="workspaceInput" type="text" spellcheck="false" placeholder="粘贴或输入文件夹路径，例如 D:\文档">
+      </label>
+      <p class="note" id="workspaceHint">输入路径后点「应用」才会切换。</p>
+      <p class="note">切换后只影响之后新建的任务；修改或删除文件前仍会请你确认。</p>
+    </div>
+    <div class="sheet-foot">
+      <button id="btnResetWorkspace" class="ghost" type="button" title="恢复为 Silo 启动时所在的文件夹">恢复默认文件夹</button>
+      <div class="grow"></div>
+      <button id="btnWorkspaceCancel" class="ghost" type="button">取消</button>
+      <button id="btnWorkspaceSave" class="primary" type="button">应用</button>
+    </div>
+  </div>
+</div>
+
+<div id="connectLayer" class="layer" hidden>
+  <div class="sheet narrow" role="dialog" aria-modal="true" aria-labelledby="connectTitle">
+    <div class="sheet-head">
+      <h2 id="connectTitle">连接 AI 服务</h2>
+      <button id="btnCloseConnect" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body">
+      <p class="note">任务历史和密钥只保存在本机；任务内容会按需发送给所选模型服务。</p>
+      <div class="fields">
+        <label class="field">
+          <span class="field-label">服务商</span>
+          <select id="connProvider">
+            <option value="deepseek">DeepSeek（推荐）</option>
+            <option value="custom">自定义（OpenAI 兼容）</option>
+          </select>
+        </label>
+        <label class="field wide">
+          <span class="field-label">API Key</span>
+          <span class="field-inline">
+            <input id="connKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…">
+            <button id="btnGetKey" class="ghost" type="button">获取密钥</button>
+          </span>
+          <span class="field-hint" id="connKeyHint">在服务商控制台创建 API Key 后粘贴到这里。</span>
+        </label>
+        <details class="advanced" id="connAdvanced">
+          <summary>高级选项</summary>
+          <div class="fields">
+            <label class="field">
+              <span class="field-label">模型</span>
+              <input id="connModel" type="text" list="modelOptions" spellcheck="false" placeholder="deepseek-flash">
+            </label>
+            <label class="field">
+              <span class="field-label">接口地址</span>
+              <input id="connBase" type="url" spellcheck="false" placeholder="https://api.deepseek.com">
+            </label>
+          </div>
+        </details>
+      </div>
+      <p class="note" id="connCost">费用说明：Silo 本身不收费，模型服务按 token 由服务商计费，价格以服务商页面为准。</p>
+      <div id="connResult" class="test-out" hidden></div>
+    </div>
+    <div class="sheet-foot">
+      <div class="grow"></div>
+      <button id="btnConnectLater" class="ghost" type="button">稍后再说</button>
+      <button id="btnTestConnect" class="primary" type="button">测试连接</button>
+    </div>
+  </div>
+</div>
+
+<div id="changesLayer" class="layer" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="changesTitle">
+    <div class="sheet-head">
+      <h2 id="changesTitle">查看变更</h2>
+      <button id="btnCloseChanges" class="icon-btn" type="button" title="关闭（Esc）" aria-label="关闭">✕</button>
+    </div>
+    <div class="sheet-body" id="changesBody"></div>
+    <div class="sheet-foot">
+      <div class="grow"></div>
+      <button id="btnChangesClose2" class="primary" type="button">完成</button>
+    </div>
+  </div>
 </div>
 
 <div id="paletteLayer" class="layer" hidden>
@@ -196,7 +346,7 @@
     <div class="sheet-body settings-body">
       <nav id="settingsNav" class="settings-nav" aria-label="设置分区"></nav>
       <div id="settingsPane" class="settings-pane">
-      <p class="note">设置在应用内直接生效；API Key 加密保存在本机。</p>
+      <p class="note">设置在应用内直接生效。任务历史和 API Key 保存在本机；任务内容会按需发送给所选模型服务。</p>
 
       <section class="sec" id="secAppearance">
         <h3>外观</h3>
@@ -231,11 +381,20 @@
             <span class="field-hint" id="cfgKeyHint">—</span>
           </label>
 
+          <div class="field wide">
+            <span class="field-label">连接</span>
+            <div class="row wrap">
+              <button id="btnSettingsGetKey" class="ghost" type="button">获取密钥</button>
+              <button id="btnTestConnSettings" class="ghost" type="button">测试连接</button>
+            </div>
+            <span class="field-hint">Silo 本身不收费，模型服务按 token 由服务商计费。</span>
+          </div>
+
           <label class="field">
             <span class="field-label">服务</span>
             <select id="cfgProvider">
               <option value="deepseek">DeepSeek</option>
-              <option value="custom">自定义</option>
+              <option value="custom">自定义（OpenAI 兼容）</option>
             </select>
           </label>
 
@@ -247,38 +406,45 @@
               <option value="deepseek-reasoner"></option>
             </datalist>
           </label>
-
-          <label class="field wide" id="baseField" hidden>
-            <span class="field-label">接口地址</span>
-            <input id="cfgBase" type="url" spellcheck="false" placeholder="https://api.example.com/v1">
-          </label>
-
-          <label class="field">
-            <span class="field-label">温度（0–2）</span>
-            <input id="cfgTemp" type="number" min="0" max="2" step="0.1">
-          </label>
-
-          <label class="field">
-            <span class="field-label">思考强度</span>
-            <select id="cfgThinking">
-              <option value="">默认</option>
-              <option value="off">关闭（更快、更省上下文）</option>
-              <option value="low">低</option>
-              <option value="high">高</option>
-              <option value="max">最高</option>
-            </select>
-          </label>
-
-          <label class="field">
-            <span class="field-label">最大输出 tokens</span>
-            <input id="cfgMax" type="number" min="256" max="65536" step="256">
-          </label>
         </div>
 
-        <label class="field wide sys-field">
-          <span class="field-label">系统提示词</span>
-          <textarea id="cfgSystem" rows="5" spellcheck="false" placeholder="留空则使用内置默认提示词"></textarea>
-        </label>
+        <div class="test-out" id="connTestOut" hidden></div>
+
+        <details class="advanced" id="modelAdvanced">
+          <summary>高级选项</summary>
+          <div class="fields">
+            <label class="field wide" id="baseField" hidden>
+              <span class="field-label">接口地址</span>
+              <input id="cfgBase" type="url" spellcheck="false" placeholder="https://api.example.com/v1">
+            </label>
+
+            <label class="field">
+              <span class="field-label">温度（0–2）</span>
+              <input id="cfgTemp" type="number" min="0" max="2" step="0.1">
+            </label>
+
+            <label class="field">
+              <span class="field-label">思考强度</span>
+              <select id="cfgThinking">
+                <option value="">默认</option>
+                <option value="off">关闭（更快、更省上下文）</option>
+                <option value="low">低</option>
+                <option value="high">高</option>
+                <option value="max">最高</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span class="field-label">最大输出 tokens</span>
+              <input id="cfgMax" type="number" min="256" max="65536" step="256">
+            </label>
+          </div>
+
+          <label class="field wide sys-field">
+            <span class="field-label">系统提示词</span>
+            <textarea id="cfgSystem" rows="5" spellcheck="false" placeholder="留空则使用内置默认提示词"></textarea>
+          </label>
+        </details>
 
         <p class="form-error" id="settingsError" hidden></p>
       </section>
@@ -317,9 +483,35 @@
           </div>
           <p class="note">留空时沿用主模型与主接口。</p>
         </details>
+        <details class="advanced" id="autoApproveDetails">
+          <summary>自动批准操作</summary>
+          <div class="fields">
+            <div class="field">
+              <span class="field-label">自动批准写入 / 控制操作</span>
+              <div class="seg" id="segAllowAll" role="radiogroup" aria-label="自动批准操作">
+                <button type="button" role="radio" data-value="off">关闭</button>
+                <button type="button" role="radio" data-value="on">开启</button>
+              </div>
+            </div>
+          </div>
+          <p class="note">默认关闭。开启后所有写入 / 控制操作将自动批准，不再逐次询问。</p>
+        </details>
+        <details class="advanced" id="explainDetails">
+          <summary>自动解释审批命令</summary>
+          <div class="fields">
+            <div class="field">
+              <span class="field-label">每条待审批命令单独交给一个新模型解释意图</span>
+              <div class="seg" id="segApprovalExplain" role="radiogroup" aria-label="自动解释审批命令">
+                <button type="button" role="radio" data-value="on">开启</button>
+                <button type="button" role="radio" data-value="off">关闭</button>
+              </div>
+            </div>
+          </div>
+          <p class="note">默认开启。每条命令单独发起一次模型调用，只显示意图与影响说明供你参考；模型不会替你点击“允许本次”，是否执行仍由你决定。</p>
+        </details>
         <details class="advanced">
-          <summary>存储位置</summary>
-          <p class="note">任务、图片与设置都保存在本机，不经过任何服务器。</p>
+          <summary>存储位置与隐私</summary>
+          <p class="note">任务历史、图片和密钥保存在本机；任务内容会按需发送给所选模型服务。工作文件夹表示执行位置，不等同于访问隔离。</p>
           <p class="note path" id="cfgDataDir">—</p>
         </details>
       </section>
@@ -399,7 +591,7 @@
         <div><kbd>a</kbd><span>进度面板内新增 TODO</span></div>
         <div><kbd>e</kbd><span>进度面板内编辑当前项</span></div>
         <div><kbd>Ctrl K</kbd><kbd>D</kbd><span>打开状态文档</span></div>
-        <div><kbd>Ctrl K</kbd><kbd>A</kbd><span>Allow All：自动批准工具审批（再按一次关闭）</span></div>
+        <div><kbd>Ctrl K</kbd><kbd>A</kbd><span>自动批准操作：自动批准写入 / 控制操作（再按一次关闭）</span></div>
         <div><kbd>g G</kbd><span>列表中跳到首 / 尾</span></div>
         <div><kbd>x</kbd><span>侧栏内删除当前任务</span></div>
       </div>

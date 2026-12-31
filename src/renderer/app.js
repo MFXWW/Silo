@@ -73,6 +73,9 @@
     todoCursor: 0,
     todoEdit: '',
     planOpen: false,
+    info: { workspaceDir: '', dataDir: '', version: '', mock: false },
+    moreMenu: null,
+    exampleAfterWorkspace: '',
   };
 
   /* =========================================================
@@ -147,6 +150,13 @@
         b.setAttribute('aria-checked', String((b.dataset.value === 'on') === on))
       );
     }
+    const explain = $('#segApprovalExplain');
+    if (explain) {
+      const on = (state.config?.approvalExplain ?? true) !== false;
+      $$('button', explain).forEach((b) =>
+        b.setAttribute('aria-checked', String((b.dataset.value === 'on') === on))
+      );
+    }
   }
 
   media.addEventListener('change', () => {
@@ -165,7 +175,6 @@
         material: state.material,
         webSearch: state.webSearch,
         allowAll: state.allowAll,
-        planOpen: state.planOpen,
       })
     );
   }
@@ -176,15 +185,304 @@
     state.material = MATERIALS.includes(ui.material) ? ui.material : 'acrylic';
     state.webSearch = !!ui.webSearch;
     state.allowAll = !!ui.allowAll;
-    state.planOpen = !!ui.planOpen;
+    // 进度面板不跨启动恢复：空计划时启动界面不显示「还没有计划」摘要行
+    state.planOpen = false;
     applyTheme();
     applyMaterial();
     syncAllowAllBadge();
+    syncWebUI();
   }
 
   function syncAllowAllBadge() {
     const el = $('#allowAllBadge');
-    if (el) el.hidden = !state.allowAll;
+    if (el) {
+      el.hidden = !state.allowAll;
+      el.title = state.allowAll ? '自动批准操作已开启：点击可在设置中关闭' : '自动批准操作';
+    }
+    const seg = $('#segAllowAll');
+    if (seg) {
+      $$('button', seg).forEach((b) =>
+        b.setAttribute('aria-checked', String((b.dataset.value === 'on') === state.allowAll))
+      );
+    }
+  }
+
+  function syncWebUI() {
+    const btn = $('#btnWeb');
+    if (!btn) return;
+    btn.classList.toggle('on', state.webSearch);
+    btn.setAttribute('aria-pressed', String(state.webSearch));
+    btn.title = state.webSearch ? '联网检索已开启（Ctrl Shift W）' : '联网检索已关闭（Ctrl Shift W）';
+  }
+
+  /* =========================================================
+   * 服务连接与工作文件夹
+   * ========================================================= */
+
+  const PROVIDER_PRESETS = {
+    deepseek: {
+      baseUrl: DEFAULT_BASE_URL,
+      model: MODEL_FALLBACK,
+      keyUrl: 'https://platform.deepseek.com/api_keys',
+      keyHint: '在 DeepSeek 控制台创建 API Key 后粘贴到这里。',
+      cost: '费用说明：Silo 本身不收费，DeepSeek 按 token 计费，价格以服务商页面为准。',
+    },
+    custom: {
+      baseUrl: '',
+      model: MODEL_FALLBACK,
+      keyUrl: '',
+      keyHint: '请到对应服务商的 API 控制台获取密钥。',
+      cost: '费用说明：Silo 本身不收费，模型服务按 token 由服务商计费。',
+    },
+  };
+
+  function providerPreset(id) {
+    return PROVIDER_PRESETS[id] || PROVIDER_PRESETS.deepseek;
+  }
+
+  function basenameOf(path) {
+    const parts = String(path || '').split(/[\\/]/).filter(Boolean);
+    return parts[parts.length - 1] || String(path || '');
+  }
+
+  async function refreshInfo() {
+    try {
+      const info = await silo.app.info();
+      if (info && typeof info === 'object') state.info = { ...state.info, ...info };
+    } catch {}
+    syncWorkspaceUI();
+  }
+
+  function syncWorkspaceUI() {
+    const raw = String(state.config?.workspaceDir || '').trim();
+    const full = state.info.workspaceDir || raw || '';
+    const name = basenameOf(raw || full) || '工作文件夹';
+    const btn = $('#btnWorkspace');
+    if (btn) {
+      btn.textContent = name;
+      btn.title = `工作文件夹${raw ? '' : '（默认）'}：${full || '—'}`;
+    }
+    const fullEl = $('#workspaceFullPath');
+    if (fullEl) fullEl.textContent = full || '—';
+    const modeEl = $('#workspaceMode');
+    if (modeEl) modeEl.textContent = raw ? '自定义' : '默认';
+    const resetBtn = $('#btnResetWorkspace');
+    if (resetBtn) resetBtn.disabled = !raw;
+  }
+
+  function syncConnectUI() {
+    const bar = $('#connectBar');
+    if (!bar) return;
+    const c = state.config;
+    bar.hidden = !(c && !c.hasApiKey && !c.mock);
+  }
+
+  function openWorkspaceSheet() {
+    syncWorkspaceUI();
+    $('#workspaceInput').value = state.config?.workspaceDir || '';
+    $('#workspaceHint').textContent = '输入路径后点「应用」才会切换。';
+    closeAttachMenu({ restoreFocus: false });
+    $('#workspaceLayer').hidden = false;
+    $('#workspaceInput').focus();
+  }
+
+  function closeWorkspaceSheet({ restoreFocus = true } = {}) {
+    const layer = $('#workspaceLayer');
+    if (!layer || layer.hidden) return;
+    layer.hidden = true;
+    state.exampleAfterWorkspace = '';
+    if (restoreFocus) focusInput();
+  }
+
+  async function saveWorkspace(raw) {
+    const ws = String(raw ?? $('#workspaceInput').value).trim();
+    const example = state.exampleAfterWorkspace;
+    state.exampleAfterWorkspace = '';
+    try {
+      const res = await silo.config.set({ workspaceDir: ws });
+      if (!res?.ok) {
+        toast(res?.error || '保存失败', 'error');
+        return false;
+      }
+      state.config = { ...res.config, mock: state.config?.mock };
+      await refreshInfo();
+      closeWorkspaceSheet({ restoreFocus: false });
+      toast(ws ? '已切换工作文件夹' : '已恢复默认文件夹', 'ok');
+      if (example === 'organize') {
+        const ta = $('#input');
+        if (!ta.value.trim()) ta.value = '整理当前工作文件夹，先列出整理方案，不移动文件';
+        autosize();
+        updateSendState();
+        toast('已填入示例任务，确认后点击发送', 'ok');
+      }
+      focusInput();
+      return true;
+    } catch (e) {
+      toast(`保存失败：${e?.message || e}`, 'error');
+      return false;
+    }
+  }
+
+  async function openWorkspaceFolder(dir) {
+    const path = dir || state.info.workspaceDir || state.config?.workspaceDir || '';
+    if (!path) {
+      toast('没有可打开的工作文件夹');
+      return;
+    }
+    const res = await silo.app.openPath(path);
+    if (res && res.ok === false) toast(res.error || '打开文件夹失败', 'error');
+  }
+
+  function connectHint(code) {
+    const hints = {
+      auth: '请检查 API Key 是否复制完整、是否与所选服务商匹配，也可以到服务商控制台重新生成。',
+      quota: '账户余额不足，请到服务商控制台充值后重试。',
+      rate: '请求过于频繁，请稍等片刻再试。',
+      network: '请检查网络连接或接口地址是否正确，必要时检查代理设置。',
+      timeout: '连接超时，请检查网络或稍后重试。',
+      model: '请检查模型名称与接口地址是否受该服务支持。',
+      server: '模型服务暂时异常，请稍后重试。',
+    };
+    return hints[code] || '请检查 API Key、接口地址与网络后重试。';
+  }
+
+  function fillConnectSheet() {
+    const c = state.config || {};
+    const custom = !!c.baseUrl && c.baseUrl.replace(/\/+$/, '') !== DEFAULT_BASE_URL;
+    const pid = custom ? 'custom' : 'deepseek';
+    const preset = providerPreset(pid);
+    $('#connProvider').value = pid;
+    $('#connKey').value = '';
+    $('#connKey').placeholder = c.hasApiKey ? '已保存，留空则不修改' : 'sk-…';
+    $('#connKeyHint').textContent = c.hasApiKey
+      ? `已加密保存在本机（${c.keyHint || ''}）；留空复用已保存的 Key。`
+      : preset.keyHint;
+    $('#connModel').value = c.model || preset.model;
+    $('#connBase').value = custom ? c.baseUrl || '' : preset.baseUrl;
+    $('#connAdvanced').open = custom;
+    $('#connCost').textContent = preset.cost;
+    const out = $('#connResult');
+    out.hidden = true;
+    out.textContent = '';
+  }
+
+  function openConnectSheet() {
+    fillConnectSheet();
+    closeAttachMenu({ restoreFocus: false });
+    $('#connectLayer').hidden = false;
+    const key = $('#connKey');
+    (key.value ? key : state.config?.hasApiKey ? $('#btnTestConnect') : key).focus();
+  }
+
+  function closeConnectSheet({ restoreFocus = true } = {}) {
+    const layer = $('#connectLayer');
+    if (!layer || layer.hidden) return;
+    layer.hidden = true;
+    if (restoreFocus) focusInput();
+  }
+
+  function syncConnectProviderUi() {
+    const pid = $('#connProvider').value;
+    const preset = providerPreset(pid);
+    const c = state.config || {};
+    $('#connKeyHint').textContent = c.hasApiKey && !$('#connKey').value.trim()
+      ? `已加密保存在本机（${c.keyHint || ''}）；留空复用已保存的 Key。`
+      : preset.keyHint;
+    $('#connCost').textContent = preset.cost;
+    if (pid === 'custom') {
+      $('#connAdvanced').open = true;
+      if (!$('#connBase').value.trim() || $('#connBase').value.trim() === DEFAULT_BASE_URL) {
+        $('#connBase').value = '';
+      }
+    } else {
+      $('#connBase').value = DEFAULT_BASE_URL;
+      if (!$('#connModel').value.trim()) $('#connModel').value = preset.model;
+    }
+  }
+
+  async function submitConnectTest() {
+    const btn = $('#btnTestConnect');
+    const out = $('#connResult');
+    const pid = $('#connProvider').value;
+    const custom = pid === 'custom';
+    const key = $('#connKey').value.trim();
+    const baseUrl = custom ? $('#connBase').value.trim() : DEFAULT_BASE_URL;
+    const model = $('#connModel').value.trim() || MODEL_FALLBACK;
+    const show = (text) => {
+      out.hidden = false;
+      out.textContent = text;
+    };
+    if (!key && !state.config?.hasApiKey) {
+      show(`连接失败：尚未填写 API Key\n${connectHint('auth')}`);
+      $('#connKey').focus();
+      return;
+    }
+    if (custom && !baseUrl) {
+      show(`连接失败：请填写接口地址\n${connectHint('network')}`);
+      $('#connBase').focus();
+      return;
+    }
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = '测试中…';
+    show('正在测试连接…');
+    try {
+      const test = await silo.config.test({ apiKey: key || undefined, baseUrl, model });
+      if (!test?.ok) {
+        show(`连接失败：${test?.error || '未知错误'}\n${connectHint(test?.code)}`);
+        return;
+      }
+      const patch = { baseUrl, model };
+      if (key) patch.apiKey = key;
+      const res = await silo.config.set(patch);
+      if (!res?.ok) {
+        show(`保存失败：${res?.error || '未知错误'}`);
+        return;
+      }
+      state.config = { ...res.config, mock: state.config?.mock };
+      syncConnectUI();
+      syncWorkspaceUI();
+      closeConnectSheet({ restoreFocus: false });
+      toast(`连接成功：${test.model || model}`, 'ok');
+      focusInput();
+    } catch (e) {
+      show(`连接失败：${e?.message || e}\n${connectHint('')}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  }
+
+  async function testConnectionFromSettings() {
+    const out = $('#connTestOut');
+    const show = (text) => {
+      out.hidden = false;
+      out.textContent = text;
+    };
+    const custom = $('#cfgProvider').value === 'custom';
+    const key = $('#cfgKey').value.trim();
+    const baseUrl = custom ? $('#cfgBase').value.trim() : DEFAULT_BASE_URL;
+    const model = $('#cfgModel').value.trim() || MODEL_FALLBACK;
+    if (!key && !state.config?.hasApiKey) {
+      show(`连接失败：尚未填写 API Key。${connectHint('auth')}`);
+      return;
+    }
+    if (custom && !baseUrl) {
+      show(`连接失败：请填写接口地址。${connectHint('network')}`);
+      return;
+    }
+    out.hidden = false;
+    out.textContent = '正在测试连接…';
+    try {
+      const test = await silo.config.test({ apiKey: key || undefined, baseUrl, model });
+      if (test?.ok) {
+        show(`连接成功：${test.model || model}（尚未保存，点击「保存」后生效）`);
+      } else {
+        show(`连接失败：${test?.error || '未知错误'}。${connectHint(test?.code)}`);
+      }
+    } catch (e) {
+      show(`连接失败：${e?.message || e}。${connectHint('')}`);
+    }
   }
 
   /* =========================================================
@@ -568,7 +866,12 @@
     if (overlayOpen()) return false;
     const el = document.activeElement;
     if (!el || el === document.body || el === document.documentElement) return true;
-    if (el.closest('#sidebar, #progress, #docLayer, #settingsLayer, #helpLayer, #paletteLayer')) return false;
+    if (
+      el.closest(
+        '#sidebar, #progress, #docLayer, #settingsLayer, #helpLayer, #paletteLayer, #connectLayer, #workspaceLayer, #changesLayer'
+      )
+    )
+      return false;
     if (el.matches('input, textarea, select, [contenteditable="true"]')) return el.id === 'input';
     return !!el.closest('#thread, #stage');
   }
@@ -629,17 +932,48 @@
       item.dataset.id = c.id;
       item.setAttribute('aria-selected', String(c.id === state.activeId));
       item.innerHTML = `<span class="t">${esc(c.title || '新任务')}</span>
+        <button class="more" type="button" tabindex="-1" title="更多操作" aria-label="任务更多操作">⋯</button>
         <button class="del" type="button" tabindex="-1" title="删除任务" aria-label="删除任务">✕</button>`;
       if (index === state.cursor) item.classList.add('is-cursor');
       item.addEventListener('click', (e) => {
+        if (e.target.closest('.more')) {
+          e.stopPropagation();
+          openSessionMore(c.id, e.target.closest('.more'));
+          return;
+        }
         if (e.target.closest('.del')) {
           armDelete(c.id, e.target.closest('.del'));
           return;
         }
         selectSession(c.id);
       });
+      item.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        openSessionMore(c.id, null, e.clientX, e.clientY);
+      });
       box.appendChild(item);
     });
+  }
+
+  function openSessionMore(id, anchor, x, y) {
+    const session = state.sessions.find((c) => c.id === id);
+    if (!session) return;
+    showMoreMenu(
+      [
+        { label: '打开任务', run: () => selectSession(id) },
+        { label: '导出为 Markdown', run: () => exportSession(session) },
+        {
+          label: '删除任务',
+          danger: true,
+          run: () => {
+            if (window.confirm(`删除任务「${session.title || '新任务'}」？`)) deleteSession(id);
+          },
+        },
+      ],
+      anchor,
+      x,
+      y
+    );
   }
 
   const deleteArm = { id: '', timer: 0, btn: null };
@@ -1187,16 +1521,45 @@
     if (s.kind === 'approval') {
       const decided = s.decided === true ? '已允许' : s.decided === false ? '已拒绝' : '';
       const sid = s.stepId || s.id;
-      return `<div class="step step-tool ${decided ? 'done' : 'running'} approval" data-step-id="${esc(sid)}">
-        <span class="dot"></span>
-        <span class="title">${esc(s.title || '等待审批')}</span>
-        <span class="state">${decided || '需要你确认'}</span>
+      const a = s.approval || {};
+      const files = Array.isArray(a.files) ? a.files : [];
+      const filesHtml = files.length
+        ? `<div class="approval-meta">涉及文件：${files.map(esc).join('、')}</div>`
+        : `<div class="approval-meta">涉及文件：未指定或无法可靠识别</div>`;
+      const impact = a.impact
+        ? `<div class="approval-impact${a.unknown ? ' is-unknown' : ''}">${esc(a.impact)}</div>`
+        : '';
+      const detail = a.detail
+        ? `<details class="approval-detail"><summary>命令详情</summary><pre>${esc(a.detail)}</pre></details>`
+        : '';
+      const ex = s.explain && typeof s.explain === 'object' ? s.explain : null;
+      const exFiles = ex && Array.isArray(ex.files) ? ex.files.filter(Boolean) : [];
+      const explainHtml = ex
+        ? `<div class="approval-explain">
+             <div class="approval-explain-head">模型解释 <span>仅供参考，不会替你做决定</span></div>
+             ${ex.what ? `<div class="approval-explain-what">${esc(ex.what)}</div>` : ''}
+             ${ex.intent ? `<div class="approval-meta">意图：${esc(ex.intent)}</div>` : ''}
+             ${exFiles.length ? `<div class="approval-meta">涉及文件：${exFiles.map(esc).join('、')}</div>` : ''}
+             <div class="approval-meta">影响：${esc(ex.effect || '未知')} · 风险：${esc(ex.risk || '未知')}</div>
+             ${ex.note ? `<div class="approval-meta">留意：${esc(ex.note)}</div>` : ''}
+           </div>`
+        : '';
+      return `<div class="step step-approval ${decided ? 'done' : 'running'}" data-step-id="${esc(sid)}">
+        <div class="approval-head">
+          <span class="title">${esc(s.title || '等待审批')}</span>
+          <span class="state">${decided || '需要你确认'}</span>
+        </div>
+        ${a.what ? `<div class="approval-what">将要做：${esc(a.what)}</div>` : ''}
+        ${ex ? '' : filesHtml}
+        ${impact}
+        ${explainHtml}
+        ${detail}
         ${
           decided
             ? ''
             : `<span class="approve-acts">
-                 <button type="button" class="mini ok" data-approve="1" data-step="${esc(sid)}">允许</button>
                  <button type="button" class="mini danger" data-approve="0" data-step="${esc(sid)}">拒绝</button>
+                 <button type="button" class="mini ok" data-approve="1" data-step="${esc(sid)}">允许本次</button>
                </span>`
         }
       </div>`;
@@ -1243,10 +1606,13 @@
       el.classList.add('user');
       el.innerHTML = `<div class="body">
           <div class="bubble"></div>
-          <div class="acts">
-            <button type="button" data-act="edit">编辑</button>
-            <button type="button" data-act="copy">复制</button>
-            <button type="button" data-act="del" class="danger">删除</button>
+          <div class="msg-tools">
+            <button type="button" class="msg-more" data-act="more" title="更多操作" aria-label="更多操作">更多 ⋯</button>
+            <div class="acts">
+              <button type="button" data-act="edit">编辑</button>
+              <button type="button" data-act="copy">复制</button>
+              <button type="button" data-act="del" class="danger">删除</button>
+            </div>
           </div>
         </div>`;
       const bubble = el.querySelector('.bubble');
@@ -1284,6 +1650,7 @@
     const steps = Array.isArray(m.steps) ? m.steps : [];
     const hasSteps = visibleSteps(steps).length > 0;
     const preparing = m.status === 'streaming' && m.phase === 'prepare';
+    const summary = m.status === 'done' ? taskSummaryOf(m, opts.session || activeSession()) : null;
 
     el.classList.add('assistant');
     el.innerHTML = `<div class="body">
@@ -1299,6 +1666,7 @@
         <div class="content md"></div>
         <div class="sources" hidden></div>
         <div class="msg-error" hidden></div>
+        ${summary ? resultCardHtml(m, summary) : ''}
         ${
           m.status === 'stopped'
             ? `<div class="resume-acts">
@@ -1307,10 +1675,13 @@
                </div>`
             : ''
         }
-        <div class="acts">
-          <button type="button" data-act="copy">复制</button>
-          <button type="button" data-act="regen">重新生成</button>
-          <button type="button" data-act="del" class="danger">删除</button>
+        <div class="msg-tools">
+          <button type="button" class="msg-more" data-act="more" title="更多操作" aria-label="更多操作">更多 ⋯</button>
+          <div class="acts">
+            <button type="button" data-act="copy">复制</button>
+            <button type="button" data-act="regen">重新生成</button>
+            <button type="button" data-act="del" class="danger">删除</button>
+          </div>
         </div>
         <div class="foot-meta"></div>
       </div>`;
@@ -1372,13 +1743,17 @@
     if (!session || !session.messages.length) {
       stage.classList.add('is-empty');
       $('#btnToBottom').hidden = true;
+      $('#btnNewTop').hidden = true;
       return;
     }
     stage.classList.remove('is-empty');
+    $('#btnNewTop').hidden = false;
     const msgs = session.messages;
     renderedFrom = Math.max(0, msgs.length - FIRST_RENDER);
     const frag = document.createDocumentFragment();
-    for (let i = renderedFrom; i < msgs.length; i++) frag.appendChild(buildMessage(msgs[i], { deferHeavy: true }));
+    for (let i = renderedFrom; i < msgs.length; i++) {
+      frag.appendChild(buildMessage(msgs[i], { deferHeavy: true, session }));
+    }
     thread.appendChild(frag);
     fillViewport();
     scrollToBottom(false);
@@ -1391,7 +1766,7 @@
     const from = Math.max(0, renderedFrom - HISTORY_CHUNK);
     const frag = document.createDocumentFragment();
     for (let i = from; i < renderedFrom; i++) {
-      frag.appendChild(buildMessage(session.messages[i], { deferHeavy: true }));
+      frag.appendChild(buildMessage(session.messages[i], { deferHeavy: true, session }));
     }
     const prev = thread.scrollHeight;
     thread.insertBefore(frag, thread.firstChild);
@@ -1408,7 +1783,8 @@
   function rebuildMessage(m) {
     const el = document.querySelector(`.msg[data-id="${m.id}"]`);
     if (!el) return renderThread();
-    el.replaceWith(buildMessage(m));
+    const session = activeSession();
+    el.replaceWith(buildMessage(m, { session }));
   }
 
   /* ---------------- 滚动 ---------------- */
@@ -1539,18 +1915,32 @@
         scheduleStream();
         break;
       }
+      case 'approval-explain': {
+        // 独立模型对这条待审批命令的意图解释：只展示，不改审批状态
+        const step =
+          (m.steps || []).find((s) => s.kind === 'approval' && s.stepId === event.id) ||
+          (m.steps || []).find((s) => s.id === `approval-${event.id}`);
+        if (step && event.explain && typeof event.explain === 'object') {
+          step.explain = event.explain;
+          scheduleStream();
+        }
+        break;
+      }
       case 'approval-request': {
+        const info = approvalInfo(event);
         if (state.allowAll) {
           upsertStep(m, {
             id: `approval-${event.id}`,
             kind: 'approval',
             state: 'done',
             stepId: event.id,
-            title: `已自动允许：${event.name || '操作'}`,
+            title: `已自动批准：${info.what || event.name || '操作'}`,
             risk: event.risk,
+            args: event.args,
+            approval: info,
             decided: true,
           });
-          setRunNote('Allow All：已自动批准');
+          setRunNote('自动批准操作：已自动批准');
           if (run.runId) silo.agent.approve(run.runId, event.id, true).catch(() => {});
           scheduleStream();
           break;
@@ -1560,8 +1950,10 @@
           kind: 'approval',
           state: 'running',
           stepId: event.id,
-          title: `需要审批：${event.name || '操作'}`,
+          title: `等待审批：${info.what || event.name || '操作'}`,
           risk: event.risk,
+          args: event.args,
+          approval: info,
         });
         setRunNote('等待你审批…');
         scheduleStream();
@@ -1830,8 +2222,8 @@
   async function sendMessage() {
     if (state.run) return;
     if (!state.config?.hasApiKey && !state.config?.mock) {
-      toast('还没有配置 API Key', 'error');
-      openSettings();
+      syncConnectUI();
+      openConnectSheet();
       return;
     }
 
@@ -1860,6 +2252,7 @@
 
     let session = activeSession();
     if (!session) session = createSession({ silent: true });
+    session.workspaceDir = state.info.workspaceDir || state.config?.workspaceDir || session.workspaceDir || '';
 
     let content = text;
     if (atts.length) {
@@ -2189,24 +2582,25 @@
     state.webSearch = force === undefined ? !state.webSearch : !!force;
     persistUi();
     updateAttachMenu();
+    syncWebUI();
     toast(state.webSearch ? '已开启联网检索' : '已关闭联网检索');
   }
 
-  /** Allow All：所有写入/控制类工具调用自动批准；开启时需确认 */
+  /** 自动批准操作：所有写入/控制类工具调用自动批准；默认关闭，开启时需确认 */
   function toggleAllowAll(force) {
     const next = force === undefined ? !state.allowAll : !!force;
     if (next && !state.allowAll) {
-      const ok = window.confirm('开启 Allow All 后，所有写入/控制操作将自动批准，不再逐次询问。确定开启？');
+      const ok = window.confirm('开启自动批准操作后，所有写入/控制操作将自动批准，不再逐次询问。确定开启？');
       if (!ok) return;
     }
     state.allowAll = next;
     persistUi();
     syncAllowAllBadge();
-    toast(next ? 'Allow All 已开启：自动批准工具调用' : 'Allow All 已关闭：恢复逐次审批');
+    toast(next ? '自动批准操作已开启：自动批准写入/控制操作' : '自动批准操作已关闭：恢复逐次审批');
     if (next) approvePendingApprovals();
   }
 
-  /** 开启 Allow All 时把当前挂起的审批一并放行 */
+  /** 开启自动批准操作时把当前挂起的审批一并放行 */
   function approvePendingApprovals() {
     const run = state.run;
     if (!run?.runId) return;
@@ -2223,7 +2617,7 @@
           if (step) {
             step.decided = true;
             step.state = 'done';
-            step.title = String(step.title || '操作').replace(/^需要审批：/, '已自动允许：');
+            step.title = String(step.title || '操作').replace(/^(等待|需要)审批：/, '已自动批准：');
           }
           scheduleStream();
         })
@@ -2262,6 +2656,340 @@
     if (web) web.setAttribute('aria-checked', String(state.webSearch));
   }
 
+  /* ---------------- 顶部帮助 / 工作面板 / 更多菜单 ---------------- */
+
+  function positionMenuAt(menu, anchor, x, y) {
+    menu.hidden = false;
+    const pad = 8;
+    const mw = menu.offsetWidth || 208;
+    const mh = menu.offsetHeight || 120;
+    let left = x ?? 0;
+    let top = y ?? 0;
+    if (anchor) {
+      const r = anchor.getBoundingClientRect();
+      left = r.left;
+      top = r.bottom + 6;
+      if (top + mh > window.innerHeight - pad) top = Math.max(pad, r.top - mh - 6);
+    } else if (top + mh > window.innerHeight - pad) {
+      top = Math.max(pad, top - mh);
+    }
+    left = Math.max(pad, Math.min(left, window.innerWidth - mw - pad));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${Math.max(pad, top)}px`;
+  }
+
+  function closeHelpMenu({ restoreFocus = true } = {}) {
+    const menu = $('#helpMenu');
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    if (restoreFocus) focusInput();
+  }
+
+  function openHelpMenu() {
+    closeWorkMenu({ restoreFocus: false });
+    closeMoreMenu({ restoreFocus: false });
+    closeAttachMenu({ restoreFocus: false });
+    const menu = $('#helpMenu');
+    menu.hidden = false;
+    positionMenuAt(menu, $('#btnHelpTop'));
+    menu.querySelector('.menu-item')?.focus();
+  }
+
+  function closeWorkMenu({ restoreFocus = true } = {}) {
+    const menu = $('#workMenu');
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    if (restoreFocus) focusInput();
+  }
+
+  function openWorkMenu() {
+    closeHelpMenu({ restoreFocus: false });
+    closeMoreMenu({ restoreFocus: false });
+    closeAttachMenu({ restoreFocus: false });
+    const menu = $('#workMenu');
+    menu.hidden = false;
+    positionMenuAt(menu, $('#btnWork'));
+    menu.querySelector('.menu-item')?.focus();
+  }
+
+  function closeMoreMenu({ restoreFocus = true } = {}) {
+    const menu = $('#moreMenu');
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    state.moreMenu = null;
+    if (restoreFocus) focusInput();
+  }
+
+  function showMoreMenu(items, anchor, x, y) {
+    closeAttachMenu({ restoreFocus: false });
+    closeHelpMenu({ restoreFocus: false });
+    closeWorkMenu({ restoreFocus: false });
+    const menu = $('#moreMenu');
+    state.moreMenu = { items };
+    menu.innerHTML = items
+      .map(
+        (it, i) =>
+          `<button class="menu-item${it.danger ? ' danger' : ''}" type="button" role="menuitem" data-i="${i}">` +
+          `<span class="menu-label">${esc(it.label)}</span>${it.hint ? `<kbd>${esc(it.hint)}</kbd>` : ''}</button>`
+      )
+      .join('');
+    menu.hidden = false;
+    positionMenuAt(menu, anchor, x, y);
+    menu.querySelector('.menu-item')?.focus({ preventScroll: true });
+  }
+
+  function moveFocusInMenu(menu, delta) {
+    const items = $$('.menu-item', menu);
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement);
+    const next = Math.max(0, Math.min(items.length - 1, i < 0 ? (delta > 0 ? 0 : items.length - 1) : i + delta));
+    items[next].focus();
+  }
+
+  function openMessageMore(msgId, anchor, x, y) {
+    const session = activeSession();
+    const m = session?.messages.find((it) => it.id === msgId);
+    if (!m) return;
+    const items = [{ label: '复制', run: () => copyText(m.content || '') }];
+    if (m.role === 'user') {
+      items.push({ label: '编辑', run: () => editMessage(msgId) });
+    } else {
+      items.push(
+        { label: '重新生成', run: () => regenerate(msgId) },
+        { label: '查看变更', run: () => openChangesSheet(msgId) }
+      );
+    }
+    items.push({ label: '删除', danger: true, run: () => deleteMessage(msgId) });
+    showMoreMenu(items, anchor, x, y);
+  }
+
+  function absoluteWorkspacePath(path) {
+    const s = String(path || '').trim();
+    if (!s) return state.info.workspaceDir || '';
+    if (/^[A-Za-z]:[\\/]/.test(s) || s.startsWith('\\\\')) return s;
+    const root = String(state.info.workspaceDir || '').replace(/[\\/]+$/, '');
+    return root ? `${root}\\${s.replace(/^\.?[\\/]+/, '')}` : s;
+  }
+
+  async function openPathFolder(path) {
+    const abs = absoluteWorkspacePath(path);
+    if (!abs) {
+      toast('没有可打开的工作文件夹');
+      return;
+    }
+    const res = await silo.app.openPath(abs);
+    if (res && res.ok === false) toast(res.error || '打开文件夹失败', 'error');
+  }
+
+  function openPreviewPath(path) {
+    closeAttachMenu({ restoreFocus: false });
+    $('#previewLayer').hidden = false;
+    $('#previewPath').value = path || '';
+    loadPreview(path || '');
+  }
+
+  function openFileMore(path, anchor, x, y) {
+    showMoreMenu(
+      [
+        { label: '预览', run: () => openPreviewPath(path) },
+        { label: '打开所在文件夹', run: () => openPathFolder(path) },
+        { label: '复制路径', run: () => copyText(path) },
+      ],
+      anchor,
+      x,
+      y
+    );
+  }
+
+  function openAttachFromAction(act) {
+    closeAttachMenu({ restoreFocus: false });
+    if (act === 'image') $('#imageInput').click();
+    else if (act === 'file') $('#fileInput').click();
+    else if (act === 'web') toggleWeb();
+  }
+
+  /* ---------------- 审批说明与任务结果 ---------------- */
+
+  function extractPathTokens(text) {
+    const s = String(text || '');
+    if (!s) return [];
+    const out = [];
+    const re = /(?:[A-Za-z]:)?[^\s"'<>|,;]+(?:[\\/][^\s"'<>|,;]+)+|[^\s"'<>|,;]+\.[A-Za-z0-9]{1,8}\b/g;
+    let m;
+    let guard = 0;
+    while ((m = re.exec(s)) && guard++ < 80) {
+      const tok = m[0].replace(/^[("'\[{]+/, '').replace(/[)"'\]}:,]+$/, '');
+      if (!tok || /^https?:\/\//i.test(tok) || /^[A-Za-z]:$/.test(tok)) continue;
+      out.push(tok);
+    }
+    return out;
+  }
+
+  function approvalInfo(ev) {
+    const name = ev?.name || '';
+    const args = ev?.args && typeof ev.args === 'object' ? ev.args : {};
+    const risk = ev?.risk || '';
+    if (name === 'terminal') {
+      const action = args.action || '';
+      const command = String(args.command || '');
+      const detail = action === 'write' ? String(args.text || '') : command || JSON.stringify(args, null, 2);
+      const what = action === 'write' ? '向终端会话写入输入' : action === 'run' ? '在后台运行终端命令' : '在终端运行命令';
+      const deleteRe = /\b(del|erase|rmdir|rd|rm|remove-item)\b|\[(?:system\.)?io\.file\]::delete/i;
+      const overwriteRe = />>?|\b(copy|cp|move|mv|ren|rename|copy-item|move-item|set-content|out-file|add-content|tee-object|robocopy|xcopy)\b/i;
+      const del = deleteRe.test(detail);
+      const over = overwriteRe.test(detail);
+      const impact = del && over ? '可能覆盖或删除文件' : del ? '可能删除文件' : over ? '可能覆盖或修改文件' : '无法预判影响：可能读写工作文件夹内的文件';
+      const files = extractPathTokens(detail);
+      return { what, files, impact, unknown: !del && !over, detail, risk };
+    }
+    if (name === 'canvas') {
+      const action = args.action || 'operate';
+      const op = args.op || '';
+      const detail = JSON.stringify(args, null, 2);
+      if (action === 'define') {
+        const def = args.definition && typeof args.definition === 'object' ? args.definition : {};
+        const files = def.files && typeof def.files === 'object' ? Object.keys(def.files) : [];
+        return {
+          what: `注册自定义画布类型「${def.typeId || '…'}」`,
+          files,
+          impact: '会新增或替换画布类型定义，不直接改动工作区文件',
+          unknown: false,
+          detail,
+          risk,
+        };
+      }
+      if (action === 'remove') {
+        return {
+          what: `移除自定义画布类型「${args.typeId || ''}」`,
+          files: [],
+          impact: '会移除已注册的画布类型，不直接改动工作区文件',
+          unknown: false,
+          detail,
+          risk,
+        };
+      }
+      if (op === 'send') {
+        return { what: '向画布提交操作', files: [], impact: '可能改变当前画布或向任务提交表单内容', unknown: false, detail, risk };
+      }
+    }
+    return {
+      what: `调用 ${name || '工具'}`,
+      files: [],
+      impact: '影响无法预判，请展开命令详情确认',
+      unknown: true,
+      detail: JSON.stringify(args, null, 2),
+      risk,
+    };
+  }
+
+  function collectTaskFiles(steps) {
+    const files = [];
+    const seen = new Set();
+    const add = (p) => {
+      const t = String(p || '').trim();
+      if (!t || t.length > 300 || seen.has(t)) return;
+      seen.add(t);
+      files.push(t);
+    };
+    for (const s of steps) {
+      const args = s?.args && typeof s.args === 'object' ? s.args : {};
+      if (typeof args.path === 'string') add(args.path);
+      if (typeof args.cwd === 'string') add(args.cwd);
+      const cmd = typeof args.command === 'string' ? args.command : typeof args.text === 'string' ? args.text : '';
+      for (const t of extractPathTokens(cmd)) add(t);
+      const def = args.definition && typeof args.definition === 'object' ? args.definition : null;
+      if (def?.files && typeof def.files === 'object') Object.keys(def.files).forEach(add);
+      for (const k of ['path', 'file', 'dir']) {
+        if (typeof args[k] === 'string') add(args[k]);
+      }
+    }
+    return files.slice(0, 12);
+  }
+
+  function taskSummaryOf(m, session) {
+    const steps = (m?.steps || []).filter((s) => s.kind === 'action' || s.kind === 'tool');
+    const fileSteps = steps.filter(
+      (s) => s.name === 'terminal' || s.name === 'canvas' || /^(终端|画布)/.test(String(s.title || ''))
+    );
+    if (!fileSteps.length) return null;
+    const ok = fileSteps.filter((s) => s.ok !== false && s.state !== 'error').length;
+    const fail = fileSteps.filter((s) => s.ok === false || s.state === 'error').length;
+    const pending = ((session?.plan) || []).filter((t) => t.state !== 'done' && !t.skipped).length;
+    return { ok, fail, pending, steps: fileSteps, files: collectTaskFiles(fileSteps) };
+  }
+
+  function resultCardHtml(m, s) {
+    const files = s.files.length
+      ? `<ul class="result-files">${s.files
+          .map(
+            (f) =>
+              `<li><span>${esc(f)}</span><button class="file-more" type="button" data-file-more="${esc(f)}" title="文件操作">更多 ⋯</button></li>`
+          )
+          .join('')}</ul>`
+      : '';
+    return `<div class="result-card" data-result-card="${esc(m.id)}">
+        <div class="result-head"><span>任务结果</span><span class="result-counts">成功 ${s.ok} · 失败 ${s.fail} · 未处理 ${s.pending}</span></div>
+        ${files}
+        <div class="result-acts">
+          <button type="button" data-result="open-folder">打开所在文件夹</button>
+          <button type="button" data-result="changes" data-msg="${esc(m.id)}">查看变更</button>
+        </div>
+      </div>`;
+  }
+
+  function openChangesSheet(msgId) {
+    const session = activeSession();
+    if (!session) return;
+    let m = msgId ? session.messages.find((x) => x.id === msgId) : null;
+    if (!m) m = [...session.messages].reverse().find((x) => x.role === 'assistant');
+    const summary = taskSummaryOf(m || {}, session);
+    const body = $('#changesBody');
+    if (!summary) {
+      body.innerHTML = '<p class="note">这个任务没有记录写入 / 控制操作。</p>';
+    } else {
+      const okSteps = summary.steps.filter((s) => s.ok !== false && s.state !== 'error');
+      const failSteps = summary.steps.filter((s) => s.ok === false || s.state === 'error');
+      const pendingTodos = (session.plan || []).filter((t) => t.state !== 'done' && !t.skipped);
+      const list = (arr, withState) =>
+        arr
+          .map(
+            (s) =>
+              `<li class="${withState && (s.ok === false || s.state === 'error') ? 'is-fail' : ''}">${esc(s.title || s.name || '操作')}${
+                s.summary ? ` · ${esc(s.summary)}` : ''
+              }</li>`
+          )
+          .join('');
+      body.innerHTML = `
+        <p class="note">成功 ${summary.ok} 项 · 失败 ${summary.fail} 项 · 未处理 ${summary.pending} 项。工作文件夹：${esc(
+          session.workspaceDir || state.info.workspaceDir || '启动目录'
+        )}</p>
+        ${
+          summary.files.length
+            ? `<div class="changes-group"><h3>涉及文件</h3><ul class="result-files">${summary.files
+                .map(
+                  (f) =>
+                    `<li><span>${esc(f)}</span><button class="file-more" type="button" data-file-more="${esc(f)}" title="文件操作">更多 ⋯</button></li>`
+                )
+                .join('')}</ul></div>`
+            : ''
+        }
+        ${okSteps.length ? `<div class="changes-group"><h3>已执行</h3><ul>${list(okSteps, false)}</ul></div>` : ''}
+        ${failSteps.length ? `<div class="changes-group"><h3>失败</h3><ul>${list(failSteps, true)}</ul></div>` : ''}
+        ${pendingTodos.length ? `<div class="changes-group"><h3>未处理项</h3><ul>${pendingTodos.map((t) => `<li>${esc(t.title)}</li>`).join('')}</ul></div>` : ''}
+        <p class="note">Silo 不保留文件快照；以上为本次任务实际执行的操作与结果。</p>`;
+    }
+    closeAttachMenu({ restoreFocus: false });
+    $('#changesLayer').hidden = false;
+    $('#btnCloseChanges').focus();
+  }
+
+  function closeChangesSheet({ restoreFocus = true } = {}) {
+    const layer = $('#changesLayer');
+    if (!layer || layer.hidden) return;
+    layer.hidden = true;
+    if (restoreFocus) focusInput();
+  }
+
   function moveAttachCursor(delta) {
     const items = $$('#attachMenu .menu-item');
     if (!items.length) return;
@@ -2289,6 +3017,7 @@
           { id: 'browser-canvas', key: 'w', label: '网页画布（搜索 / 读正文）', hint: 'Ctrl K W', run: () => window.SiloCanvas && SiloCanvas.toggle('browser') },
           { id: 'progress', key: 'j', label: '进度面板（TODO）', hint: '', run: () => toggleProgress() },
           { id: 'doc', key: 'd', label: '状态文档（浮层）', hint: '', run: () => openDocSheet() },
+          { id: 'workspace', key: '', label: '工作文件夹', hint: '', run: () => openWorkspaceSheet() },
         ],
       },
       {
@@ -2315,7 +3044,7 @@
           {
             id: 'allow-all',
             key: 'a',
-            label: state.allowAll ? '关闭 Allow All（自动批准）' : '开启 Allow All（自动批准）',
+            label: state.allowAll ? '关闭自动批准操作' : '开启自动批准操作',
             hint: state.allowAll ? '当前：开' : '当前：关',
             run: () => toggleAllowAll(),
           },
@@ -2353,7 +3082,7 @@
         label: '其他',
         items: [
           { id: 'settings', key: 's', label: '设置', hint: 'Ctrl ,', run: () => openSettings() },
-          { id: 'help', key: 'h', label: '键盘快捷键', hint: 'Ctrl /', run: () => openHelp() },
+          { id: 'help', key: 'h', label: '快捷键说明', hint: 'Ctrl /', run: () => openHelp() },
           { id: 'msg-actions', key: 'm', label: '聚焦消息操作', hint: '', run: () => focusMessageActions() },
           { id: 'image', key: 'u', label: '添加图片', hint: 'Ctrl U', run: () => $('#imageInput').click() },
           { id: 'file', key: 'o', label: '添加文件', hint: 'Ctrl O', run: () => $('#fileInput').click() },
@@ -2387,7 +3116,7 @@
       const it = byId.get(id);
       if (it && !out.includes(it)) out.push(it);
     }
-    for (const id of ['progress-canvas', 'files', 'terminal-canvas', 'doc', 'new', 'web', 'allow-all', 'settings', 'help']) {
+    for (const id of ['progress-canvas', 'files', 'terminal-canvas', 'doc', 'new', 'web', 'settings', 'help']) {
       const it = byId.get(id);
       if (it && !out.includes(it)) out.push(it);
     }
@@ -2730,10 +3459,12 @@
     try {
       info = await silo.app.info();
     } catch {}
+    state.info = { ...state.info, ...info };
     $('#cfgDataDir').textContent = info.dataDir || '—';
     $('#appVersion').textContent = info.version
       ? `Silo ${info.version}${info.mock ? ' · 模拟模式' : ''}`
       : '';
+    syncWorkspaceUI();
 
     closeAttachMenu({ restoreFocus: false });
     $('#settingsLayer').hidden = false;
@@ -2764,6 +3495,8 @@
     $('#cfgProvider').value = custom ? 'custom' : 'deepseek';
     $('#baseField').hidden = !custom;
     $('#cfgBase').value = custom ? c.baseUrl || '' : DEFAULT_BASE_URL;
+    const adv = $('#modelAdvanced');
+    if (adv) adv.open = custom;
 
     $('#cfgModel').value = c.model || MODEL_FALLBACK;
     $('#cfgVisionModel').value = c.visionModel || '';
@@ -2778,7 +3511,13 @@
     $('#cfgSystem').value = String(c.systemPrompt || '');
     $('#settingsError').hidden = true;
     $('#settingsError').textContent = '';
+    const connOut = $('#connTestOut');
+    if (connOut) {
+      connOut.hidden = true;
+      connOut.textContent = '';
+    }
     syncAppearanceControls();
+    syncAllowAllBadge();
   }
 
   async function saveSettings() {
@@ -2801,6 +3540,7 @@
       workspaceDir: $('#cfgWorkspace').value.trim(),
       terminalTimeout: $('#cfgTermTimeout').value,
       terminalEnabled: ($('#segTerminal [aria-checked="true"]') || {}).dataset?.value !== 'off',
+      approvalExplain: ($('#segApprovalExplain [aria-checked="true"]') || {}).dataset?.value !== 'off',
       systemPrompt: $('#cfgSystem').value,
     };
     const key = $('#cfgKey').value.trim();
@@ -2821,6 +3561,8 @@
       state.clearKey = false;
       state.settingsDirty = false;
       fillSettingsForm();
+      syncConnectUI();
+      refreshInfo();
       toast('设置已保存', 'ok');
     } catch (e) {
       err.hidden = false;
@@ -2906,8 +3648,7 @@
     }, 2000);
   }
 
-  function exportCurrent() {
-    const session = activeSession();
+  function exportSession(session) {
     if (!session || !session.messages.length) {
       toast('没有可导出的内容', 'error');
       return;
@@ -2936,6 +3677,10 @@
       lines.join('\n'),
       'text/markdown;charset=utf-8'
     );
+  }
+
+  function exportCurrent() {
+    exportSession(activeSession());
   }
 
   async function exportAll() {
@@ -3039,7 +3784,13 @@
       !$('#previewLayer').hidden ||
       !$('#settingsLayer').hidden ||
       !$('#helpLayer').hidden ||
+      !$('#connectLayer').hidden ||
+      !$('#workspaceLayer').hidden ||
+      !$('#changesLayer').hidden ||
       !$('#attachMenu').hidden ||
+      !$('#helpMenu').hidden ||
+      !$('#workMenu').hidden ||
+      !$('#moreMenu').hidden ||
       !$('#imgViewer').hidden
     );
   }
@@ -3106,7 +3857,16 @@
   }
 
   function activeLayer() {
-    for (const id of ['#paletteLayer', '#docLayer', '#previewLayer', '#settingsLayer', '#helpLayer']) {
+    for (const id of [
+      '#paletteLayer',
+      '#docLayer',
+      '#previewLayer',
+      '#settingsLayer',
+      '#helpLayer',
+      '#connectLayer',
+      '#workspaceLayer',
+      '#changesLayer',
+    ]) {
       const el = $(id);
       if (!el.hidden) return el;
     }
@@ -3185,6 +3945,26 @@
           closeImageViewer();
           return;
         }
+        if (!$('#moreMenu').hidden) {
+          e.preventDefault();
+          closeMoreMenu();
+          return;
+        }
+        if (!$('#helpMenu').hidden) {
+          e.preventDefault();
+          closeHelpMenu();
+          return;
+        }
+        if (!$('#workMenu').hidden) {
+          e.preventDefault();
+          closeWorkMenu();
+          return;
+        }
+        if (!$('#attachMenu').hidden) {
+          e.preventDefault();
+          closeAttachMenu();
+          return;
+        }
         if (!$('#docLayer').hidden) {
           e.preventDefault();
           closeDocSheet();
@@ -3205,9 +3985,19 @@
           closeHelp();
           return;
         }
-        if (!$('#attachMenu').hidden) {
+        if (!$('#changesLayer').hidden) {
           e.preventDefault();
-          closeAttachMenu();
+          closeChangesSheet();
+          return;
+        }
+        if (!$('#connectLayer').hidden) {
+          e.preventDefault();
+          closeConnectSheet();
+          return;
+        }
+        if (!$('#workspaceLayer').hidden) {
+          e.preventDefault();
+          closeWorkspaceSheet();
           return;
         }
         if (el?.closest?.('#progress') && !inField) {
@@ -3443,6 +4233,17 @@
           return;
         }
       }
+
+      // 帮助 / 工作面板 / 更多菜单
+      for (const sel of ['#helpMenu', '#workMenu', '#moreMenu']) {
+        const menu = $(sel);
+        if (menu.hidden) continue;
+        if (key === 'ArrowDown' || key === 'ArrowUp') {
+          e.preventDefault();
+          moveFocusInMenu(menu, key === 'ArrowDown' ? 1 : -1);
+          return;
+        }
+      }
     },
     true
   );
@@ -3455,6 +4256,26 @@
     $('#btnNew').addEventListener('click', () => {
       if (state.run) return toast('当前任务还在进行');
       createSession();
+    });
+    $('#btnNewTop').addEventListener('click', () => {
+      if (state.run) return toast('当前任务还在进行');
+      createSession();
+    });
+    $('#btnTasks').addEventListener('click', () => toggleSidebar());
+    $('#btnHelpTop').addEventListener('click', () => {
+      if (!$('#helpMenu').hidden) closeHelpMenu();
+      else openHelpMenu();
+    });
+    $('#btnSettingsTop').addEventListener('click', () => openSettings());
+    $('#btnAllFeatures').addEventListener('click', () => {
+      closeSidebar();
+      openMenu();
+      if (menuOpen()) {
+        state.menu.mode = 'detailed';
+        state.menu.page = 0;
+        state.menu.cursor = 0;
+        renderMenu();
+      }
     });
     $('#btnCloseSide').addEventListener('click', () => closeSidebar());
     $('#scrim').addEventListener('click', () => closeSidebar());
@@ -3470,8 +4291,8 @@
     $('#btnMaterial').addEventListener('click', () => cycleMaterial());
     $('#btnHelp').addEventListener('click', () => openHelp());
 
-    // 设置里的主题 / 材质分段控件
-    ['#segTheme', '#segMaterial', '#segTerminal'].forEach((sel) => {
+    // 设置里的主题 / 材质 / 自动批准 / 审批解释分段控件
+    ['#segTheme', '#segMaterial', '#segTerminal', '#segAllowAll', '#segApprovalExplain'].forEach((sel) => {
       const seg = $(sel);
       if (!seg) return;
       seg.addEventListener('click', (e) => {
@@ -3479,7 +4300,15 @@
         if (!btn) return;
         if (sel === '#segTheme') setThemeSource(btn.dataset.value);
         else if (sel === '#segMaterial') setMaterial(btn.dataset.value);
-        else {
+        else if (sel === '#segAllowAll') {
+          toggleAllowAll(btn.dataset.value === 'on');
+          syncAllowAllBadge();
+        } else if (sel === '#segApprovalExplain') {
+          if (!state.config) state.config = {};
+          state.config.approvalExplain = btn.dataset.value === 'on';
+          syncAppearanceControls();
+          markSettingsDirty();
+        } else {
           if (!state.config) state.config = {};
           state.config.terminalEnabled = btn.dataset.value === 'on';
           syncAppearanceControls();
@@ -3502,6 +4331,8 @@
     $('#cfgProvider').addEventListener('change', (e) => {
       const custom = e.target.value === 'custom';
       $('#baseField').hidden = !custom;
+      const adv = $('#modelAdvanced');
+      if (custom && adv) adv.open = true;
       if (custom) {
         $('#cfgBase').focus();
       } else {
@@ -3510,13 +4341,78 @@
       markSettingsDirty();
     });
 
+    $('#btnSettingsGetKey')?.addEventListener('click', () => {
+      if ($('#cfgProvider').value === 'custom') {
+        toast('自定义服务请到对应服务商的 API 控制台获取密钥');
+        return;
+      }
+      silo.app.openExternal(providerPreset('deepseek').keyUrl).then((res) => {
+        if (res && res.ok === false) toast(res.error || '打开链接失败', 'error');
+      });
+    });
+    $('#btnTestConnSettings')?.addEventListener('click', testConnectionFromSettings);
+
     $('#btnAttach').addEventListener('click', () => {
       if (!$('#attachMenu').hidden) closeAttachMenu();
       else openAttachMenu();
     });
 
-    $('#btnCanvas')?.addEventListener('click', () => {
-      if (window.SiloCanvas) SiloCanvas.toggle('files');
+    $('#btnWork')?.addEventListener('click', () => {
+      if (!$('#workMenu').hidden) closeWorkMenu();
+      else openWorkMenu();
+    });
+
+    $('#btnWeb')?.addEventListener('click', () => toggleWeb());
+    $('#btnWorkspace')?.addEventListener('click', () => openWorkspaceSheet());
+    $('#btnConnect')?.addEventListener('click', () => openConnectSheet());
+    $('#allowAllBadge')?.addEventListener('click', () => openSettings());
+
+    // 首屏示例
+    $('.hero-examples')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-example]');
+      if (!btn) return;
+      const kind = btn.dataset.example;
+      const ta = $('#input');
+      if (kind === 'organize') {
+        state.exampleAfterWorkspace = 'organize';
+        openWorkspaceSheet();
+        $('#workspaceHint').textContent = '把要整理的文件夹路径填到上面并点「应用」，回到输入框后由你点发送。';
+        return;
+      }
+      if (kind === 'summary') {
+        if (!ta.value.trim()) ta.value = '请总结我附加文档的要点与待办。';
+        toast('请点击「附件」添加要总结的文档');
+      } else if (kind === 'research') {
+        if (!state.webSearch) toggleWeb(true);
+        if (!ta.value.trim()) ta.value = '联网查找最近一周与 AI Agent 相关的重要进展，列出要点和来源。';
+      }
+      autosize();
+      updateSendState();
+      focusInput();
+    });
+
+    // 帮助 / 工作面板菜单
+    $('#helpMenu').addEventListener('click', (e) => {
+      const item = e.target.closest('.menu-item');
+      if (!item) return;
+      closeHelpMenu({ restoreFocus: false });
+      if (item.dataset.help === 'shortcuts') openHelp();
+    });
+    $('#workMenu').addEventListener('click', (e) => {
+      const item = e.target.closest('.menu-item');
+      if (!item) return;
+      const type = item.dataset.work;
+      closeWorkMenu({ restoreFocus: false });
+      if (window.SiloCanvas) SiloCanvas.toggle(type);
+    });
+    $('#moreMenu').addEventListener('click', (e) => {
+      const item = e.target.closest('.menu-item');
+      if (!item) return;
+      const act = state.moreMenu?.items[Number(item.dataset.i)];
+      closeMoreMenu({ restoreFocus: false });
+      try {
+        act?.run?.();
+      } catch {}
     });
 
     window.addEventListener('silo:canvas-form', (e) => {
@@ -3544,6 +4440,19 @@
     document.addEventListener('click', (e) => {
       if (!$('#attachMenu').hidden && !e.target.closest('#attachMenu') && !e.target.closest('#btnAttach')) {
         closeAttachMenu({ restoreFocus: false });
+      }
+      if (!$('#helpMenu').hidden && !e.target.closest('#helpMenu') && !e.target.closest('#btnHelpTop')) {
+        closeHelpMenu({ restoreFocus: false });
+      }
+      if (!$('#workMenu').hidden && !e.target.closest('#workMenu') && !e.target.closest('#btnWork')) {
+        closeWorkMenu({ restoreFocus: false });
+      }
+      if (
+        !$('#moreMenu').hidden &&
+        !e.target.closest('#moreMenu') &&
+        !e.target.closest('[data-act="more"], [data-file-more], .more')
+      ) {
+        closeMoreMenu({ restoreFocus: false });
       }
     });
 
@@ -3586,6 +4495,7 @@
             if (step) {
               step.decided = allowed;
               step.state = allowed ? 'done' : 'error';
+              step.title = String(step.title || '操作').replace(/^(等待|需要)审批：/, allowed ? '已允许：' : '已拒绝：');
             }
             setRunNote(allowed ? '已允许，继续执行…' : '已拒绝，正在调整…');
             persistSessions();
@@ -3594,9 +4504,27 @@
           .catch(() => toast('审批提交失败', 'error'));
         return;
       }
+      const fileMore = e.target.closest('[data-file-more]');
+      if (fileMore) {
+        e.stopPropagation();
+        openFileMore(fileMore.dataset.fileMore, fileMore);
+        return;
+      }
+      const resultBtn = e.target.closest('[data-result]');
+      if (resultBtn) {
+        const session = activeSession();
+        if (resultBtn.dataset.result === 'open-folder') openWorkspaceFolder(session?.workspaceDir);
+        else if (resultBtn.dataset.result === 'changes') openChangesSheet(resultBtn.dataset.msg || '');
+        return;
+      }
       const btn = e.target.closest('button[data-act]');
       if (!btn) return;
       const id = btn.closest('.msg')?.dataset.id;
+      if (btn.dataset.act === 'more') {
+        e.stopPropagation();
+        openMessageMore(id, btn);
+        return;
+      }
       const session = activeSession();
       const m = session?.messages.find((x) => x.id === id);
       if (!m) return;
@@ -3606,6 +4534,19 @@
       else if (act === 'del') deleteMessage(id);
       else if (act === 'edit') editMessage(id);
       else if (act === 'resume') resumeRun(id, btn.dataset.mode || 'continue');
+    });
+
+    thread.addEventListener('contextmenu', (e) => {
+      const fileMore = e.target.closest('[data-file-more]');
+      if (fileMore) {
+        e.preventDefault();
+        openFileMore(fileMore.dataset.fileMore, null, e.clientX, e.clientY);
+        return;
+      }
+      const msg = e.target.closest('.msg');
+      if (!msg) return;
+      e.preventDefault();
+      openMessageMore(msg.dataset.id, null, e.clientX, e.clientY);
     });
 
     const ta = $('#input');
@@ -3691,6 +4632,80 @@
         e.preventDefault();
         loadPreview($('#previewPath').value.trim());
       }
+    });
+
+    // 工作文件夹
+    $('#btnCloseWorkspace').addEventListener('click', () => {
+      state.exampleAfterWorkspace = '';
+      closeWorkspaceSheet();
+    });
+    $('#btnWorkspaceCancel').addEventListener('click', () => {
+      state.exampleAfterWorkspace = '';
+      closeWorkspaceSheet();
+    });
+    $('#workspaceLayer').addEventListener('mousedown', (e) => {
+      if (e.target.id === 'workspaceLayer') {
+        state.exampleAfterWorkspace = '';
+        closeWorkspaceSheet();
+      }
+    });
+    $('#btnWorkspaceSave').addEventListener('click', () => saveWorkspace());
+    $('#btnResetWorkspace').addEventListener('click', () => saveWorkspace(''));
+    $('#btnOpenWorkspace').addEventListener('click', () =>
+      openWorkspaceFolder($('#workspaceInput').value.trim() || undefined)
+    );
+    $('#workspaceInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        saveWorkspace();
+      }
+    });
+
+    // 连接 AI 服务
+    $('#btnCloseConnect').addEventListener('click', () => closeConnectSheet());
+    $('#btnConnectLater').addEventListener('click', () => closeConnectSheet());
+    $('#connectLayer').addEventListener('mousedown', (e) => {
+      if (e.target.id === 'connectLayer') closeConnectSheet();
+    });
+    $('#connProvider').addEventListener('change', syncConnectProviderUi);
+    $('#btnTestConnect').addEventListener('click', submitConnectTest);
+    $('#btnGetKey').addEventListener('click', () => {
+      const preset = providerPreset($('#connProvider').value);
+      if (!preset.keyUrl) {
+        toast('自定义服务请到对应服务商的 API 控制台获取密钥');
+        return;
+      }
+      silo.app.openExternal(preset.keyUrl).then((res) => {
+        if (res && res.ok === false) toast(res.error || '打开链接失败', 'error');
+      });
+    });
+    ['#connKey', '#connModel', '#connBase'].forEach((sel) => {
+      $(sel).addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          submitConnectTest();
+        }
+      });
+    });
+
+    // 查看变更
+    $('#btnCloseChanges').addEventListener('click', () => closeChangesSheet());
+    $('#btnChangesClose2').addEventListener('click', () => closeChangesSheet());
+    $('#changesLayer').addEventListener('mousedown', (e) => {
+      if (e.target.id === 'changesLayer') closeChangesSheet();
+    });
+    $('#changesBody').addEventListener('click', (e) => {
+      const fileMore = e.target.closest('[data-file-more]');
+      if (fileMore) {
+        e.stopPropagation();
+        openFileMore(fileMore.dataset.fileMore, fileMore);
+      }
+    });
+    $('#changesBody').addEventListener('contextmenu', (e) => {
+      const fileMore = e.target.closest('[data-file-more]');
+      if (!fileMore) return;
+      e.preventDefault();
+      openFileMore(fileMore.dataset.fileMore, null, e.clientX, e.clientY);
     });
 
     // 进度面板
@@ -3814,8 +4829,12 @@
 
     bindEvents();
     loadMenuRecent();
-    await Promise.all([loadSessions(), refreshConfig()]);
+    await Promise.all([loadSessions(), refreshConfig(), refreshInfo()]);
     applyTheme();
+    syncConnectUI();
+    syncWorkspaceUI();
+    syncWebUI();
+    syncAllowAllBadge();
     renderSessions();
     renderThread();
     renderProgress();
@@ -3825,10 +4844,6 @@
     setBusy(false);
     focusInput();
     syncCanvasSession();
-
-    if (state.config && !state.config.hasApiKey && !state.config.mock) {
-      toast('还没有配置 API Key：按 Ctrl+, 打开设置即可填写');
-    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

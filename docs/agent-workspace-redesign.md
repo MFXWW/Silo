@@ -166,7 +166,7 @@ flowchart LR
 审批：
 
 - `open / exec / run / write` 走现有 write 审批；`status / read / list` 自动放行；`kill` 自动放行（只能杀自己会话）。
-- 同一会话的连续 `write` 不重复审批；新的 `exec/run` 仍逐条审批，Allow All 时全部自动。
+- 同一会话的连续 `write` 不重复审批；新的 `exec/run` 仍逐条审批，「自动批准操作」开启时全部自动。
 
 ### 4.3 `canvas`：画布与页面控制
 
@@ -447,7 +447,7 @@ document.querySelector("#next").onclick = () => {
 
 - `canvas.define` / `canvas.remove` 为 control 风险，弹审批卡片：类型 id、标题、文件清单与大小、权限列表、ops 列表、打开预览。
 - 用户可直接在设置里删除自定义类型；删除会关闭实例并清理目录。
-- Allow All 时不弹卡片，但仍写入审计日志。
+- 「自动批准操作」开启时不弹卡片，但仍写入审计日志。
 
 ### 5.5 布局与分屏
 

@@ -451,6 +451,56 @@ async fn clarify(
     Ok((questions, assumptions))
 }
 
+/// 等待用户审批，同时并行请求一个新模型解释这条命令的意图。
+///
+/// 行为约定：
+/// - 审批通道先登记（`ask` 首次轮询就注册），用户随时可点「拒绝 / 允许本次」；
+/// - 解释请求只发一次、不带主对话历史；成功时 emit `approval-explain`，由界面展示；
+/// - 解释失败、超时或用户已作出决定时直接丢掉解释结果，绝不影响审批状态；
+/// - **只解释，不代批**：本函数不会因为解释结果而放行命令，返回值只来自 `approver.ask`。
+async fn ask_with_explain(
+    cfg: &Config,
+    approver: &Approver,
+    step_id: &str,
+    tool: &str,
+    args: &Value,
+    original_task: &str,
+    cancel: &Cancel,
+    emit: Emit<'_>,
+) -> bool {
+    if !cfg.approval_explain {
+        return approver.ask(step_id, emit).await;
+    }
+    let explain = super::explain::explain_command(cfg, tool, args, original_task, cancel);
+    tokio::pin!(explain);
+    let ask = approver.ask(step_id, emit);
+    tokio::pin!(ask);
+    let mut explain_pending = true;
+    loop {
+        if !explain_pending {
+            return ask.await;
+        }
+        tokio::select! {
+            biased;
+            res = &mut explain => {
+                explain_pending = false;
+                match res {
+                    Ok(ex) => emit(json!({
+                        "type": t::APPROVAL_EXPLAIN,
+                        "id": step_id,
+                        "explain": ex.to_json(),
+                    })),
+                    Err(e) if e.is_cancelled() => {}
+                    Err(e) => {
+                        crate::logger::log(&format!("[approval] 命令意图解释失败：{}", e.friendly()));
+                    }
+                }
+            }
+            allowed = &mut ask => return allowed,
+        }
+    }
+}
+
 /// 计划项是否被标记跳过；跳过的项不再参与推进，但仍留在列表里供界面展示。
 fn is_skipped(t: &Value) -> bool {
     t.get("skipped").and_then(|v| v.as_bool()).unwrap_or(false)
@@ -909,7 +959,18 @@ pub async fn run_task(
                     }));
                     update_step(emit, &mut step, json!({ "state": "running", "title": format!("等待审批：{}", title) }));
                     let step_id = step.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let allowed = approver.ask(&step_id, emit).await;
+                    // 每条需要审批的命令单独交给一个全新模型解释意图；只解释，不代替用户批准。
+                    let allowed = ask_with_explain(
+                        cfg,
+                        approver,
+                        &step_id,
+                        &call.name,
+                        &call.args,
+                        original_task,
+                        cancel,
+                        emit,
+                    )
+                    .await;
                     if cancel.is_cancelled() {
                         interrupted!();
                     }
@@ -1216,7 +1277,7 @@ mod tests {
     }
 
     /// 本地假端点：按顺序返回脚本帧，最后一帧重复。
-    /// 每个连接只读一次请求、回一个完整响应，够验证任务循环而无需真实模型。
+    /// 非流式请求（`"stream":false`，例如审批意图解释）不消耗脚本，固定回一段解释 JSON。
     async fn spawn_server(script: Vec<String>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1224,15 +1285,35 @@ mod tests {
             let mut idx = 0usize;
             while let Ok((mut sock, _)) = listener.accept().await {
                 let mut buf = vec![0u8; 65536];
-                let _ = sock.read(&mut buf).await;
-                let body = if idx + 1 < script.len() {
-                    script[idx].clone()
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (ctype, body) = if req.contains("\"stream\":false") {
+                    (
+                        "application/json",
+                        json!({
+                            "choices": [{ "message": { "content": json!({
+                                "what": "在终端运行命令",
+                                "intent": "按任务要求写入文件",
+                                "files": ["out.txt"],
+                                "effect": "修改",
+                                "risk": "中",
+                                "note": ""
+                            }).to_string() } }]
+                        })
+                        .to_string(),
+                    )
                 } else {
-                    script.last().cloned().unwrap_or_default()
+                    let body = if idx + 1 < script.len() {
+                        script[idx].clone()
+                    } else {
+                        script.last().cloned().unwrap_or_default()
+                    };
+                    idx += 1;
+                    ("text/event-stream", body)
                 };
-                idx += 1;
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    ctype,
                     body.len(),
                     body
                 );
@@ -1526,6 +1607,7 @@ mod tests {
             .unwrap_or(0);
 
         assert!(kinds.iter().any(|k| k == "approval-request"), "terminal 应转人工审批");
+        assert!(kinds.iter().any(|k| k == "approval-explain"), "审批前应由独立模型解释命令意图");
         let out = work.join("out.txt");
         assert!(out.exists(), "命令应在工作区执行");
         assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "hello-silo");
@@ -1642,5 +1724,308 @@ mod tests {
                 .join("canvases")
                 .join(format!("{}.json", session_id)),
         );
+    }
+
+    /// 记录非流式解释请求的本地假端点：解释返回 JSON 并记入列表，流式按脚本返回 SSE。
+    async fn spawn_recording_server(script: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let explains: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec = explains.clone();
+        tokio::spawn(async move {
+            let mut idx = 0usize;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 131072];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (ctype, body) = if req.contains("\"stream\":false") {
+                    rec.lock().unwrap().push(req.clone());
+                    let what = if req.contains("a.txt") {
+                        "把 one 写入 a.txt"
+                    } else if req.contains("b.txt") {
+                        "把 two 写入 b.txt"
+                    } else {
+                        "写入 never.txt"
+                    };
+                    (
+                        "application/json",
+                        json!({
+                            "choices": [{ "message": { "content": json!({
+                                "what": what,
+                                "intent": "按用户任务写入结果文件",
+                                "files": [],
+                                "effect": "修改",
+                                "risk": "低",
+                                "note": "测试用解释"
+                            }).to_string() } }]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    let body = if idx + 1 < script.len() {
+                        script[idx].clone()
+                    } else {
+                        script.last().cloned().unwrap_or_default()
+                    };
+                    idx += 1;
+                    ("text/event-stream", body)
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    ctype,
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        (format!("http://127.0.0.1:{}", port), explains)
+    }
+
+    /// 每条命令各调用一次全新模型解释意图：请求只含系统提示 + 本条命令，不含对话历史；
+    /// 解释结果输出后，仍必须由用户点击允许才会执行。
+    #[tokio::test]
+    async fn approval_explain_is_separate_fresh_call_per_command() {
+        let work = std::env::temp_dir().join(format!("silo-explain-{}", crate::util::hex_id(4)));
+        let data = std::env::temp_dir().join(format!("silo-explain-data-{}", crate::util::hex_id(4)));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::env::set_var("SILO_DATA", &data);
+
+        let (base, explains) = spawn_recording_server(vec![
+            sse(
+                "",
+                &[
+                    ("c1", "terminal", json!({ "command": "echo one > a.txt" })),
+                    ("c2", "terminal", json!({ "command": "echo two > b.txt" })),
+                ],
+            ),
+            sse("两条命令都已按你的批准执行。", &[]),
+        ])
+        .await;
+
+        let cfg = Config {
+            api_key: "test".into(),
+            base_url: base,
+            model: "fake".into(),
+            temperature: 0.0,
+            max_tokens: 300,
+            system_prompt: "你是 Silo。".into(),
+            workspace_dir: work.to_string_lossy().to_string(),
+            terminal_enabled: true,
+            terminal_timeout: 20,
+            clarify_enabled: false,
+            approval_explain: true,
+            ..Config::default()
+        };
+
+        let events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let approvals = Approvals::default();
+        let run_id = "explain".to_string();
+        let cancel = Cancel::new();
+        let approver = Approver {
+            run_id: run_id.clone(),
+            approvals: approvals.clone(),
+            cancel: cancel.clone(),
+        };
+        let emit = {
+            let events = events.clone();
+            move |ev: Value| events.lock().unwrap().push(ev)
+        };
+
+        // 模拟用户：等解释出现在事件里后再点「允许本次」，每条命令各自确认一次
+        let watcher = {
+            let events = events.clone();
+            let approvals = approvals.clone();
+            let run_id = run_id.clone();
+            tokio::spawn(async move {
+                let mut settled: HashSet<String> = HashSet::new();
+                for _ in 0..600 {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    let list = events.lock().unwrap().clone();
+                    let explained: HashSet<String> = list
+                        .iter()
+                        .filter(|e| e.get("type").and_then(|v| v.as_str()) == Some("approval-explain"))
+                        .filter_map(|e| e.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                        .collect();
+                    let waiting: Vec<String> = list
+                        .iter()
+                        .filter(|e| e.get("type").and_then(|v| v.as_str()) == Some("approval-request"))
+                        .filter_map(|e| e.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                        .filter(|id| explained.contains(id) && !settled.contains(id))
+                        .collect();
+                    for id in waiting {
+                        if approvals.settle(&run_id, &id, true) == crate::approval::SettleOutcome::Sent {
+                            settled.insert(id);
+                        }
+                    }
+                }
+            })
+        };
+
+        run_task(
+            &cfg,
+            &cfg,
+            "sess-explain",
+            "分别把 one 和 two 写进两个文件",
+            &[json!({ "role": "user", "content": "分别把 one 和 two 写进两个文件" })],
+            Vec::new(),
+            json!({}),
+            &ToolPlan {
+                tools: vec!["terminal".into()],
+                todo: false,
+                reason: "需要执行命令".into(),
+                at: 0,
+            },
+            false,
+            &cancel,
+            &emit,
+            Some(&approver),
+        )
+        .await
+        .unwrap();
+        watcher.abort();
+
+        // 每条命令各自一次独立解释调用
+        let reqs = explains.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 2, "两条命令应各自调用一次解释模型，实际 {} 次", reqs.len());
+        for (i, req) in reqs.iter().enumerate() {
+            let body_start = req.find("\r\n\r\n").map(|p| p + 4).unwrap_or(0);
+            let payload: Value = serde_json::from_str(&req[body_start..]).expect("解释请求应为 JSON");
+            let msgs = payload.get("messages").and_then(|v| v.as_array()).expect("应有 messages");
+            assert_eq!(msgs.len(), 2, "每次解释只带系统提示与本条命令，不携带主对话历史");
+            assert_eq!(msgs[0].get("role").and_then(|v| v.as_str()), Some("system"));
+            assert_eq!(msgs[1].get("role").and_then(|v| v.as_str()), Some("user"));
+            let user = msgs[1].get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let (mine, other) = if i == 0 { ("a.txt", "b.txt") } else { ("b.txt", "a.txt") };
+            assert!(user.contains(mine), "第 {} 次解释应包含本条命令：{}", i + 1, user);
+            assert!(!user.contains(other), "一次解释不应混入另一条命令：{}", user);
+            assert!(payload.get("tools").is_none(), "解释调用不应带工具定义");
+        }
+
+        let list = events.lock().unwrap().clone();
+        let explain_events: Vec<Value> = list
+            .iter()
+            .filter(|e| e.get("type").and_then(|v| v.as_str()) == Some("approval-explain"))
+            .cloned()
+            .collect();
+        assert_eq!(explain_events.len(), 2, "每条命令都应发出解释事件");
+        assert!(explain_events[0]
+            .get("explain")
+            .and_then(|e| e.get("what"))
+            .and_then(|v| v.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false));
+        assert_eq!(
+            explain_events[0].get("explain").and_then(|e| e.get("effect")).and_then(|v| v.as_str()),
+            Some("修改")
+        );
+
+        // 用户明确允许后才执行
+        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap().trim(), "one");
+        assert_eq!(std::fs::read_to_string(work.join("b.txt")).unwrap().trim(), "two");
+
+        let _ = std::fs::remove_dir_all(&work);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// 解释不等于批准：没有用户点击「允许本次」时命令不会执行，取消后直接中断。
+    #[tokio::test]
+    async fn approval_explain_never_auto_allows() {
+        let work = std::env::temp_dir().join(format!("silo-noauto-{}", crate::util::hex_id(4)));
+        let data = std::env::temp_dir().join(format!("silo-noauto-data-{}", crate::util::hex_id(4)));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::env::set_var("SILO_DATA", &data);
+
+        let (base, _explains) = spawn_recording_server(vec![
+            sse("", &[("c1", "terminal", json!({ "command": "echo hi > never.txt" }))]),
+            sse("本应不可达", &[]),
+        ])
+        .await;
+
+        let cfg = Config {
+            api_key: "test".into(),
+            base_url: base,
+            model: "fake".into(),
+            temperature: 0.0,
+            max_tokens: 300,
+            system_prompt: "你是 Silo。".into(),
+            workspace_dir: work.to_string_lossy().to_string(),
+            terminal_enabled: true,
+            terminal_timeout: 20,
+            clarify_enabled: false,
+            approval_explain: true,
+            ..Config::default()
+        };
+
+        let events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let approvals = Approvals::default();
+        let cancel = Cancel::new();
+        let approver = Approver {
+            run_id: "noauto".to_string(),
+            approvals: approvals.clone(),
+            cancel: cancel.clone(),
+        };
+        let emit = {
+            let events = events.clone();
+            move |ev: Value| events.lock().unwrap().push(ev)
+        };
+
+        // 看到解释后不点任何按钮，稍等再取消——模拟用户没有批准
+        let watcher = {
+            let events = events.clone();
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                for _ in 0..300 {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    let seen = events.lock().unwrap().iter().any(|e| {
+                        e.get("type").and_then(|v| v.as_str()) == Some("approval-explain")
+                    });
+                    if seen {
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        cancel.cancel();
+                        break;
+                    }
+                }
+            })
+        };
+
+        let res = run_task(
+            &cfg,
+            &cfg,
+            "sess-noauto",
+            "写一个文件",
+            &[json!({ "role": "user", "content": "写一个文件" })],
+            Vec::new(),
+            json!({}),
+            &ToolPlan {
+                tools: vec!["terminal".into()],
+                todo: false,
+                reason: "需要执行命令".into(),
+                at: 0,
+            },
+            false,
+            &cancel,
+            &emit,
+            Some(&approver),
+        )
+        .await;
+        watcher.abort();
+
+        assert!(res.as_ref().err().map(|e| e.is_cancelled()).unwrap_or(false), "应因取消而中断");
+        assert!(!work.join("never.txt").exists(), "解释模型不能替用户按允许，命令不应执行");
+        let list = events.lock().unwrap().clone();
+        let kind_of = |e: &Value| e.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        assert!(list.iter().any(|e| kind_of(e) == "approval-request"));
+        assert!(list.iter().any(|e| kind_of(e) == "approval-explain"), "解释应已展示");
+        assert!(
+            !list.iter().any(|e| kind_of(e) == "tool-result"),
+            "未获用户批准时不应产生工具执行结果"
+        );
+
+        let _ = std::fs::remove_dir_all(&work);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }

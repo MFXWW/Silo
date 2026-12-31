@@ -59,6 +59,64 @@ pub fn config_set(patch: Option<Value>) -> Value {
     }
 }
 
+/// 测试模型连接（不写盘）。前端 `silo.config.test(patch)`。
+///
+/// `patch` 可带 `apiKey` / `baseUrl` / `model`，用于测试尚未保存的表单内容；
+/// 未提供的字段沿用已保存配置（Key 已存在时可不重复填写）。
+/// 返回 `{ ok: true, model }` 或 `{ ok: false, error, code }`，`code` 供界面给出修正建议。
+#[tauri::command]
+pub async fn config_test(patch: Option<Value>) -> Value {
+    let mut cfg = config::get();
+    if let Some(m) = patch.as_ref().and_then(|v| v.as_object()) {
+        if let Some(k) = m.get("apiKey").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.api_key = k.to_string();
+        }
+        if let Some(u) = m.get("baseUrl").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.base_url = u.to_string();
+        }
+        if let Some(md) = m.get("model").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.model = md.to_string();
+        }
+    }
+    if cfg.api_key.trim().is_empty() {
+        return json!({ "ok": false, "error": "尚未填写 API Key", "code": "auth" });
+    }
+    if util::is_mock() {
+        return json!({ "ok": true, "model": cfg.model, "mock": true });
+    }
+    let payload = json!({
+        "model": cfg.model,
+        "messages": [{ "role": "user", "content": "ping" }],
+        "max_tokens": 32,
+        "temperature": 0,
+        "stream": false,
+    });
+    let cancel = Cancel::new();
+    match crate::provider::request_json(&cfg, &payload, &cancel, 15_000).await {
+        Ok(v) => {
+            let model = v
+                .get("model")
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(cfg.model.as_str());
+            json!({ "ok": true, "model": model })
+        }
+        Err(e) => {
+            let code = match &e {
+                crate::provider::PErr::Api(a) if a.status == 401 || a.status == 403 => "auth",
+                crate::provider::PErr::Api(a) if a.status == 402 => "quota",
+                crate::provider::PErr::Api(a) if a.status == 429 => "rate",
+                crate::provider::PErr::Api(a) if (400..500).contains(&a.status) => "model",
+                crate::provider::PErr::Api(_) => "server",
+                crate::provider::PErr::Timeout => "timeout",
+                crate::provider::PErr::Net(_) => "network",
+                crate::provider::PErr::Cancelled => "cancelled",
+            };
+            json!({ "ok": false, "error": e.friendly(), "code": code })
+        }
+    }
+}
+
 /// 读取会话列表（含消息历史）。前端 `silo.sessions.list()`，返回 `{ sessions: [...] }`。
 #[tauri::command]
 pub fn sessions_list() -> Value {
@@ -309,14 +367,23 @@ pub async fn search_test(query: Option<String>) -> Value {
 
 /* ---------------- 应用 ---------------- */
 
-/// 应用元信息：`{ version, dataDir, platform, mock }`，供「关于」页与调试使用。
+/// 应用元信息：`{ version, dataDir, platform, mock, workspaceDir }`，供「关于」页与调试使用。
+///
+/// `workspaceDir` 是解析后的实际工作文件夹：配置为空时回落到进程启动目录。
 #[tauri::command]
 pub fn app_info() -> Value {
+    let ws = config::get().workspace_dir;
+    let workspace_dir = if ws.trim().is_empty() {
+        std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+    } else {
+        ws.trim().to_string()
+    };
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "dataDir": paths::data_dir().to_string_lossy(),
         "platform": "win32",
         "mock": util::is_mock(),
+        "workspaceDir": workspace_dir,
     })
 }
 
@@ -325,6 +392,32 @@ pub fn app_info() -> Value {
 pub fn app_open_data_dir() -> Value {
     util::shell_open(&paths::data_dir().to_string_lossy());
     json!({ "ok": true })
+}
+
+/// 用系统资源管理器打开工作区里的目录或文件所在文件夹。
+/// 前端 `silo.app.openPath(path)`，返回 `{ ok: true }` 或 `{ ok: false, error }`。
+///
+/// 只打开已存在的本地路径；传入文件时打开其所在目录。
+#[tauri::command]
+pub fn app_open_path(path: Option<String>) -> Value {
+    let raw = path.unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return json!({ "ok": false, "error": "路径为空" });
+    }
+    let Ok(canonical) = std::path::PathBuf::from(trimmed).canonicalize() else {
+        return json!({ "ok": false, "error": "文件夹不存在" });
+    };
+    let dir = if canonical.is_dir() {
+        canonical
+    } else {
+        match canonical.parent() {
+            Some(p) => p.to_path_buf(),
+            None => return json!({ "ok": false, "error": "找不到所在文件夹" }),
+        }
+    };
+    util::shell_open(&dir.to_string_lossy());
+    json!({ "ok": true, "path": dir.to_string_lossy() })
 }
 
 /// 预览文本上限，直接复用 canvas 的 `ops` 阈值

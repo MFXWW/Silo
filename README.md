@@ -12,7 +12,7 @@ Windows 上的电脑操作 Agent 宿主。简单而强大。
    双击 `install-dependencies.bat`（检查 `cargo`，并装好 Tauri CLI）
 
 2. **配置 API Key**
-   启动后按 `Ctrl+,` 打开设置，填 API Key 与模型后点「保存」（或 `Ctrl+S`）。
+   未配置时输入区上方会一直显示「连接 AI 服务」，点开后选择服务商、粘贴 Key，点「测试连接」即可保存并回到任务；也可以按 `Ctrl+,` 打开设置，填 API Key 与模型后点「保存」（或 `Ctrl+S`）。
    Key 经 DPAPI 加密后写入本机，不会以明文落盘；也可在终端运行 `configure-silo.bat`。
 
 3. **启动**
@@ -25,7 +25,10 @@ Windows 上的电脑操作 Agent 宿主。简单而强大。
 
 ## 界面与键盘
 
-首屏是居中问候与输入框。
+首屏是居中问候、一句能力说明、三个可点击示例（整理文件夹 / 总结文档 / 查找资料）与输入框。
+左上角常驻「任务」「新建任务」，右上角常驻「帮助」「设置」；点「任务」打开历史与搜索，侧栏底部「全部功能」直达详细版 `Ctrl+K` 菜单，点「帮助 → 快捷键说明」打开快捷键页。
+输入区显示当前工作文件夹，点击可查看完整路径并切换；「联网」开关常驻输入区；「工作面板」列出文件、网页、进度与终端画布。任务、消息和结果文件旁都有可见的「更多 ⋯」按钮，右键打开同一组操作。
+处理文件类任务结束时会给出成功 / 失败 / 未处理项汇总，并提供「打开所在文件夹」和「查看变更」。
 外观有两套材质：默认 Acrylic，`Ctrl+K` `G` 切到流动玻璃（缓慢漂移的彩色光斑 + 玻璃折射面板）。
 
 开工前会先调用一次模型判断这次需要哪些工具、是否需要 TODO 计划，结果存进该任务；需要计划时才会在对话上方出现**进度面板**，只放 TODO，收起时只留一条 32px 摘要行。状态文档（原始任务、完成标准、当前状态、证据、未验证的猜想）不再占版面，收进 `Ctrl+K` → `D` 的浮层里；它既是模型逐项续接上下文的依据，也可随时打开查看或修改。
@@ -81,7 +84,7 @@ Agent 只有三个工具：`todo`（计划 + 状态文档）、`terminal`（终�
 | `Ctrl O` | 添加文件 |
 | `Shift Enter` | 输入换行 |
 
-菜单内其余命令：`P` 进度面板、`D` 状态文档（面板页）、`F` 搜索任务、`R` 重新生成、`Y` 复制回答、`W` 联网检索、`A` Allow All 自动批准（运行页）/ 导出全部（数据页）、`L` 主题、`G` 材质、`E` 导出当前、`I` 导入、`D` 数据目录、`H` 快捷键、`M` 聚焦消息操作、`U` 图片、`O` 文件、`X` 清空。
+菜单内其余命令：`P` 进度面板、`D` 状态文档（面板页）、`F` 搜索任务、`R` 重新生成、`Y` 复制回答、`W` 联网检索、`A` 自动批准操作（运行页）/ 导出全部（数据页）、`L` 主题、`G` 材质、`E` 导出当前、`I` 导入、`D` 数据目录、`H` 快捷键说明、`M` 聚焦消息操作、`U` 图片、`O` 文件、`X` 清空。
 
 鼠标路径完全对等：按钮、菜单项、删除确认都可以直接点。菜单覆盖上面的隐藏命令；停止生成、删除任务、编辑/删除消息、查看图片等常用操作保留在界面按钮和快捷键上。
 
@@ -94,17 +97,19 @@ Agent 只有三个工具：`todo`（计划 + 状态文档）、`terminal`（终�
 | 任务循环 | 单一循环；工具集由规划决定，有 TODO 时逐项重置上下文，无 TODO 时一对话到底 |
 | 进度面板 | TODO 勾选与增删改、可折叠、跨重启保存；状态文档在 `Ctrl+K` `D` 浮层 |
 | 工具 | `todo`（计划 + 状态文档）、`terminal`（会话：执行 / 后台运行 / 读增量 / 写输入 / 结束；工作区限制 + 审批 + 超时 + 进程树清理）、`canvas`（画布与页面控制），按规划开放；命令会拿到 `SILO_LOG_DIR` / `SILO_SESSION_ID` |
-| 审批 | 写入/控制类工具逐次人工确认；`Ctrl+K` → 运行页可开 **Allow All** 自动批准（开启时需确认，状态跨重启保存） |
+| 审批 | 写入/控制类工具逐次人工确认；审批卡写明要做什么、涉及文件与覆盖/删除风险，无法预判时明确标注，并可展开命令详情；每条待审批命令还会单独交给一个新模型调用解释意图与影响（只解释、不代批，不携带主对话历史；可在设置 → 高级中关闭）；「自动批准操作」默认关闭，在设置 → 高级中开启（开启时需确认，状态跨重启保存） |
 | 日志 | 每个任务一份 JSONL；日志目录对终端可见，模型可自己检索，也可在文件画布中打开 |
 | 文件画布 | `Ctrl+K` `C`：工作区内只读查看目录 / 文本 / diff / Markdown / 图片，越界路径拒绝；写入一律走终端 |
 | 中断 | 生成中取消流、命令执行中杀进程树、审批等待中撤销 |
 | 任务 | 多任务列表、搜索、按时间分组、删除确认 |
 | 模型 | `deepseek-flash`（默认）/ `deepseek-reasoner` / 任意 OpenAI 兼容模型；界面内可直接修改并即时生效 |
-| 设置 | 设置面板内编辑 Key / 地址 / 模型 / 温度 / 思考强度 / 输出上限 / 图片模型 / 检索参数 / 系统提示词，保存后立即生效 |
+| 设置 | 设置面板内编辑 Key / 地址 / 模型 / 温度 / 思考强度 / 输出上限 / 图片模型 / 检索参数 / 系统提示词，支持「测试连接」与「获取密钥」；接口地址等高级选项默认折叠；明确区分「历史与密钥保存在本机」与「任务内容按需发送给所选模型服务」，保存后立即生效 |
 | 渲染 | Markdown（表格、任务列表、引用）、KaTeX 公式、代码高亮 + 复制、DOMPurify 消毒 |
 | 输入 | Enter 发送 / Shift+Enter 换行、自动增高、图片与文本附件、粘贴截图、拖入文件 |
 | 图片理解 | 自动缩放到 1024px、最多 6 张，多模态格式发给视觉模型 |
 | 联网检索 | 模型规划检索词 → Bing RSS / DuckDuckGo → 抓取正文 → `[1][2]` 引用与来源列表 |
+| 工作文件夹 | 输入区显示实际工作文件夹，点击查看完整路径并切换；工作文件夹表示执行位置，不等同于访问隔离 |
+| 上手 | 首屏能力说明与三个可点击示例；未配置服务时持续显示「连接 AI 服务」；文件任务结束给出结果汇总与打开文件夹 / 查看变更 |
 | 数据 | 任务与图片存本机、单任务导出 Markdown、全量导出/导入 JSON、清空 |
 | 外观 | 两套可切换材质（Acrylic / 流动玻璃）、亮/暗/跟随系统、`prefers-reduced-motion` |
 
@@ -115,7 +120,7 @@ src-tauri/               Rust 后端（唯一后端）
 ├─ src/
 │  ├─ main.rs            窗口、单实例、silo-img 协议、命令行入口
 │  ├─ window.rs          自绘标题栏、窗口状态记忆、主题同步
-│  ├─ commands.rs        41 个 command（窗口唯一数据入口）
+│  ├─ commands.rs        43 个 command（窗口唯一数据入口，含连接测试与打开文件夹）
 │  ├─ cli.rs             命令行设置工具（Silo.exe --config ...）
 │  ├─ config.rs          配置读写 + 归一化 + 对外脱敏
 │  ├─ hub.rs             进程级单例（终端 / 画布管理器 + AppHandle）
@@ -136,6 +141,7 @@ src-tauri/               Rust 后端（唯一后端）
 │     ├─ state.rs        六节状态文档 + JSONL 审计
 │     ├─ events.rs       事件名与 step.kind 常量
 │     ├─ prompt.rs / policy.rs
+│     ├─ explain.rs      审批意图解释（每条命令一次独立模型调用，只解释不代批）
 │     └─ tools/          state_tools.rs（todo）、registry.rs
 └─ tauri.conf.json       便携版打包配置（不生成安装包）
 
@@ -182,7 +188,7 @@ src/renderer/            原生 DOM 界面（由 Tauri 加载）
 
 ```text
 run-start → tools [→ phase(plan)（需要 TODO 时）] → [clarify]
-        → phase(work) → step(think|action) → [approval-request → 审批 | sources]
+        → phase(work) → step(think|action) → [approval-request → approval-explain（独立模型解释）→ 审批 | sources]
         → plan / progress（有 TODO 时）→ … → phase(deliver) → phase(answer) → delta… → usage → done
 ```
 
@@ -200,7 +206,7 @@ run-start → tools [→ phase(plan)（需要 TODO 时）] → [clarify]
 
 ```js
 window.silo = {
-  config:   { get(), set(patch) },
+  config:   { get(), set(patch), test(patch) },
   sessions: { list(), save(sessions) },
   images:   { upload(dataUrl), dataUrl(id) },
   agent:    {
@@ -212,7 +218,7 @@ window.silo = {
   title:    { generate(messages) },
   search:   { test(query) },
   theme:    { set(theme, source) },
-  app:      { info(), openDataDir() }
+  app:      { info(), openDataDir(), openPath(path), preview(path) }
 }
 ```
 
@@ -223,7 +229,8 @@ window.silo = {
 - 数据目录：开发时项目根 `data/`；打包后优先 exe 同级 `data/`，不可写时回退 `%APPDATA%\Silo\data`。
 - 文件：`sessions.json`（含 `plan` 与 `progress`）、`logs/<sessionId>.jsonl`、`images/`、`config.json`、`.keyring`（JSONL 日志的本地加密密钥，与 API Key 无关）、`window.json`、`app.log`。
 - 终端工具：默认工作目录限定在工作区，输出截断，超时杀整棵进程树；交互式命令（vim、top、交互 shell）与需密码的命令直接拒绝，不会静默挂起。
-- 审批：`risk=write/control` 的工具默认转人工，界面内允许/拒绝，超时按拒绝处理。命令面板可开启 **Allow All**：所有写入/控制操作自动批准（默认关闭，开启时需确认）。
+- 审批：`risk=write/control` 的工具默认转人工，界面内「拒绝 / 允许本次」，超时按拒绝处理；审批卡标注涉及文件与可能覆盖/删除的影响。每条待审批命令会单独调用一次新模型解释意图（`approval-explain` 事件，只读展示，不改变审批结果，失败不影响审批），可在设置 → 高级关闭。**自动批准操作**默认关闭，可在设置 → 高级中开启（开启时需确认），开启后所有写入/控制操作自动批准；解释模型永远不会代替用户点击允许。
+- 透明说明：任务历史和 API Key 保存在本机；任务内容会按需发送给所选模型服务。工作文件夹是任务执行的位置，不等同于访问隔离。
 - 设置：应用内设置面板（`Ctrl+,`）或命令行（`configure-silo.bat` / `Silo.exe --config`）都能修改；保存后即时生效，无需重启。
 - API Key 不落明文：用 DPAPI（`CryptProtectData`）加密后写入 `config.json`，密文与当前系统账户绑定；界面只显示掩码。
 - 渲染层只通过白名单 command 访问数据，拿不到任意文件路径；模型输出经 DOMPurify 消毒。
@@ -262,7 +269,10 @@ $env:SILO_MOCK='1'; npm run dev              # 模拟流式内容，无需 Key
 $env:SILO_DATA='D:\tmp\silo'; npm run dev    # 用独立数据目录
 configure-silo.bat                           # 终端改设置（Silo.exe --config ...）
 build.bat                                   # 双击打包便携版
+build-frontend.bat                          # 只重建前端（不编译 Rust，重启 Silo 生效；需先用 build.bat 完整打包过一次）
 ```
+
+`build-frontend.bat` 会检查渲染层脚本语法、重新生成 `ui-kit/dist/sui.js`，再把 `src\renderer` 同步到便携版的 `renderer\` 目录并写入 exe 指纹。Silo 启动时发现 `renderer\` 指纹与当前 exe 匹配就优先读磁盘前端，否则回落到内嵌资源；完整 `build.bat` 会清掉该目录并重新内嵌。
 
 `configure-silo.bat` 直接转发给 `Silo.exe --config`，子命令：`show` / `path` / `set <字段> <值>` / `key [值]` / `clear-key` / `reset`（保留 Key）。
 
@@ -325,10 +335,12 @@ install-dependencies.bat   首次检查 Rust 工具链并装 Tauri CLI
 configure-silo.bat         终端修改设置（Silo.exe --config）
 cases.bat                  测试用例库快捷入口（转发 tools\cases.ps1）
 build.bat                  打包免安装便携版（release\Silo-<版本>-win-x64）
+build-frontend.bat         只重建前端（同步到便携版 renderer\，不编译 Rust）
 src-tauri/                 Rust 后端 + 自绘标题栏 + 打包配置
 src/renderer/              原生 DOM 界面（Tauri 加载）
 tools/config-menu.ps1      开发用交互式设置菜单（不随便携版打包）
 tools/build-portable.ps1   编译并打包便携版
+tools/build-frontend.ps1   前端语法检查 + ui-kit 构建 + 外置前端同步
 tools/package-portable.ps1 生成便携版目录与 zip
 tools/portable-readme.txt  便携版 README 模板
 tools/cases.ps1            测试用例工作区控制器（独立用例库）
